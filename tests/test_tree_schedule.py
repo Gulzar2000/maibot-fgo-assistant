@@ -49,10 +49,16 @@ class TreeScheduleTests(unittest.IsolatedAsyncioTestCase):
             exchange_saplings=MagicMock(return_value=plugin.SaplingExchangeSuccess("兑换成功，获得 2 个青铜果实")),
             delete=MagicMock(),
         )
-        self.send = SimpleNamespace(text=AsyncMock(return_value=True), hybrid=AsyncMock(return_value=True))
+        self.send = SimpleNamespace(
+            text=AsyncMock(return_value=True), hybrid=AsyncMock(return_value=True), forward=AsyncMock(return_value=True),
+        )
         self.chat = SimpleNamespace(get_stream_by_group_id=AsyncMock(
             side_effect=lambda group, platform: {"session_id": "stream-" + group, "is_group_session": True}))
-        self.instance._set_context(SimpleNamespace(send=self.send, chat=self.chat))
+        self.api = SimpleNamespace(call=AsyncMock(return_value=[
+            {"user_id": 12345678, "card": "群名片", "nickname": "个人昵称"},
+            {"user_id": "23456789", "card": "", "nickname": "另一位群友"},
+        ]))
+        self.instance._set_context(SimpleNamespace(send=self.send, chat=self.chat, api=self.api))
         self.clock = patch.object(plugin, "tree_now", return_value=NOW)
         self.clock.start()
         self.addCleanup(self.clock.stop)
@@ -156,10 +162,10 @@ class TreeScheduleTests(unittest.IsolatedAsyncioTestCase):
         await self.command("自动", alias="种树")
         exchange.assert_called_once()
         self.assertEqual(exchange.call_args.args[:2], ("12345678", None))
-        self.send.hybrid.assert_awaited_once()
+        self.send.forward.assert_awaited_once()
         await self.command("auto", qq="23456789")
         self.assertEqual(exchange.call_count, 2)
-        self.send.hybrid.assert_awaited_once()
+        self.send.forward.assert_awaited_once()
         self.assertEqual(len(self.store.jobs), 2)
 
     async def test_auto_uses_shared_slots_and_continues_after_final(self):
@@ -237,26 +243,31 @@ class TreeScheduleTests(unittest.IsolatedAsyncioTestCase):
         await self.command("auto", group="200", qq="45678901")
         exchange = self.instance.accounts.exchange_saplings
         exchange.reset_mock()
-        self.send.hybrid.reset_mock()
+        self.send.forward.reset_mock()
+        self.api.call.reset_mock()
         exchange.side_effect = lambda qq, *_: (
             exchange.return_value if qq in {"12345678", "23456789"} else "兑换失败，AP 不足。"
         )
         with patch.object(plugin, "tree_now", return_value=NOW.replace(hour=21, minute=50)):
             self.instance._tree_task = asyncio.create_task(self.instance._run_tree_schedules())
             for _ in range(100):
-                if self.send.hybrid.await_count and not self.instance._tree_batches:
+                if self.send.forward.await_count and not self.instance._tree_batches:
                     break
                 await asyncio.sleep(0.01)
             await self.instance.on_unload()
-        notices = {call.args[1]: call.args[0] for call in self.send.hybrid.await_args_list}
-        self.assertEqual(self.send.hybrid.await_count, 1)
-        self.assertEqual(set(notices), {"stream-100"})
-        self.assertEqual(
-            [part["data"]["target_user_id"] for part in notices["stream-100"] if part["type"] == "at"],
-            ["12345678", "23456789"],
+        self.send.forward.assert_awaited_once()
+        self.send.hybrid.assert_not_awaited()
+        self.api.call.assert_awaited_once_with(
+            "adapter.napcat.group.get_group_member_list", version="1", group_id="100", no_cache=True,
         )
-        self.assertIn("兑换成功", "".join(part.get("content", "") for part in notices["stream-100"]))
-        self.assertNotIn("AP 不足", "".join(part.get("content", "") for part in notices["stream-100"]))
+        nodes, stream = self.send.forward.await_args.args
+        self.assertEqual(stream, "stream-100")
+        self.assertEqual(self.send.forward.await_args.kwargs, {"storage_message": False})
+        self.assertEqual([(node["user_id"], node["nickname"]) for node in nodes], [
+            ("12345678", "群名片"), ("23456789", "另一位群友"),
+        ])
+        for node in nodes:
+            self.assertEqual(node["segments"], [{"type": "text", "content": exchange.return_value}])
         self.assertEqual(exchange.call_count, 4)
         self.assertEqual(len(self.store.jobs), 4)
 

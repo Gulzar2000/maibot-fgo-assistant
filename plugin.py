@@ -1009,14 +1009,22 @@ class FgoGachaPlugin(MaiBotPlugin):
                           if isinstance(result, SaplingExchangeSuccess)]
             if not successful:
                 return
-            segments = [{"type": "text", "content": "自动种树结果"}]
-            for user_id, result in successful:
-                segments.extend([
-                    {"type": "text", "content": "\n"},
-                    {"type": "at", "data": {"target_user_id": user_id}},
-                    {"type": "text", "content": " " + result},
-                ])
-            if not await self.ctx.send.hybrid(segments, stream_id):
+            members = await self.ctx.api.call(
+                "adapter.napcat.group.get_group_member_list", version="1", group_id=group_id, no_cache=True,
+            )
+            nicknames = {
+                str(member["user_id"]): (member.get("card") or "").strip() or (member.get("nickname") or "").strip()
+                for member in (members or [])
+            }
+            nodes = [
+                {
+                    "user_id": user_id,
+                    "nickname": nicknames.get(user_id) or f"QQ {user_id}",
+                    "segments": [{"type": "text", "content": result}],
+                }
+                for user_id, result in successful
+            ]
+            if not await self.ctx.send.forward(nodes, stream_id, storage_message=False):
                 logger.error("FGO 自动种树批量结果通知发送失败")
         except Exception as error:
             logger.error("FGO 自动种树批量调度失败：%s", type(error).__name__)
@@ -1159,7 +1167,7 @@ class FgoGachaPlugin(MaiBotPlugin):
                 self._start_auto_tree_batch(group_id, [{"user_id": user_id, "stream_id": stream_id}])
                 detail = (
                     f"自动种树已注册成功，登记持续有效。北京时间下一班 {when}，每日末班 {final:%H:%M}。"
-                    "登记时会立即尝试一次，兑换成功后在本群汇总并 @ 你。\n"
+                    "登记时会立即尝试一次，兑换成功后在本群以合并转发发送结果。\n"
                     "发送 /fgo tree auto cancel 或 /fgo 种树 自动 取消可撤销。"
                 )
             else:
