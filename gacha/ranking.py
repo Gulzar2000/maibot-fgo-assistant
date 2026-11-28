@@ -1,7 +1,7 @@
 """真实出率排行榜的数据排序、头像加载与图片渲染。"""
 from fractions import Fraction
 from io import BytesIO
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 import asyncio
@@ -13,6 +13,7 @@ from .real_statistics import CaptureRate
 
 logger = logging.getLogger(__name__)
 MIN_RANK_DRAWS = 500
+RANK_LIMIT = 10
 
 
 class RankRow(NamedTuple):
@@ -24,19 +25,22 @@ class RankRow(NamedTuple):
 
 def build_ranking(
     rates: Dict[str, CaptureRate], nicknames: Dict[str, str], previous: List[str],
-) -> List[RankRow]:
+) -> Tuple[List[RankRow], int, int]:
     def sort_key(user_id: str):
         total_draws, ssr_count, _ = rates[user_id]
         return -Fraction(ssr_count, total_draws), -total_draws, int(user_id)
 
     old_ranks = {user_id: place for place, user_id in enumerate(previous, 1)}
-    eligible = (user_id for user_id, rate in rates.items() if rate.total_draws >= MIN_RANK_DRAWS)
-    top = sorted(eligible, key=sort_key)[:5]
-    return [
+    eligible = [user_id for user_id, rate in rates.items() if rate.total_draws >= MIN_RANK_DRAWS]
+    top = sorted(eligible, key=sort_key)[:RANK_LIMIT]
+    rows = [
         RankRow(user_id, nicknames[user_id], rates[user_id],
                 old_ranks[user_id] - place if user_id in old_ranks else None)
         for place, user_id in enumerate(top, 1)
     ]
+    group_draws = sum(rates[user_id].total_draws for user_id in eligible)
+    group_ssr = sum(rates[user_id].ssr_count for user_id in eligible)
+    return rows, group_draws, group_ssr
 
 
 async def fetch_avatars(rows: List[RankRow]) -> List[Optional[bytes]]:
@@ -84,10 +88,13 @@ def _paste_avatar(image: Image.Image, payload: Optional[bytes], position: tuple[
     image.paste(avatar, position, mask)
 
 
-def render_ranking(rows: List[RankRow], avatars: List[Optional[bytes]], res_dir: str) -> str:
+def render_ranking(
+    rows: List[RankRow], avatars: List[Optional[bytes]], res_dir: str, *, group_draws: int, group_ssr: int,
+) -> str:
     font_path = _find_font(res_dir)
     title, name_font, rate_font, detail = (ImageFont.truetype(font_path, size) for size in (36, 24, 29, 17))
-    image = Image.new("RGB", (840, 128 + 82 * max(1, len(rows))), "#101925")
+    footer_y = 108 + 82 * max(1, len(rows))
+    image = Image.new("RGB", (840, footer_y + 60), "#101925")
     draw = ImageDraw.Draw(image)
     draw.text((28, 23), "本群五星从者出率榜", font=title, fill="#F8E6BD")
     draw.text((30, 74), f"最近一次真实出率快照 · 至少 {MIN_RANK_DRAWS} 抽", font=detail, fill="#B4C1D3")
@@ -120,6 +127,11 @@ def render_ranking(rows: List[RankRow], avatars: List[Optional[bytes]], res_dir:
         else:
             label, color = "=", "#B9C2CD"
         draw.text((760, top + 36), label, anchor="mm", font=name_font, fill=color)
+
+    group_percent = f"{group_ssr / group_draws:.2%}" if group_draws else "—"
+    draw.line((26, footer_y, 814, footer_y), fill="#354456")
+    draw.text((420, footer_y + 29), f"本群平均出率：{group_percent} ({group_ssr} ★5 / {group_draws} 抽)",
+              anchor="mm", font=name_font, fill="#F8E6BD")
 
     buffer = BytesIO()
     image.save(buffer, format="PNG")

@@ -22,7 +22,7 @@ class RankingTests(unittest.IsolatedAsyncioTestCase):
             members = [
                 {"user_id": user_id, "card": "超长群昵称" * 40 if user_id == 101 else " ",
                  "nickname": "QQ昵称"}
-                for user_id in range(101, 107)
+                for user_id in (*range(101, 107), *range(108, 114))
             ]
             api = AsyncMock(return_value=members)
             send = SimpleNamespace(image=AsyncMock(return_value=True), text=AsyncMock(), hybrid=AsyncMock())
@@ -38,8 +38,9 @@ class RankingTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(plugin, "fetch_avatars", new_callable=AsyncMock) as avatars:
                 with BytesIO() as image_bytes:
                     Image.new("RGB", (20, 20), "blue").save(image_bytes, "PNG")
-                    avatars.return_value = [image_bytes.getvalue()] * 5
-                for user_id, ssr in enumerate((12, 11, 10, 9, 8, 99, 99), 101):
+                    avatar = image_bytes.getvalue()
+                avatars.side_effect = lambda rows: [avatar] * len(rows)
+                for user_id, ssr in enumerate((12, 11, 10, 9, 8, 99, 99, 7, 6, 5, 4, 3, 2), 101):
                     user = {"uid": str(user_id + 100), "access_key": "synthetic"}
                     store.save(str(user_id), "android", user, Event())
                     binding_key = store._capture_key("android", user)
@@ -56,8 +57,11 @@ class RankingTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(await command(), (True, "", True))
                 rows = render.call_args.args[0]
-                self.assertEqual([row.user_id for row in rows], ["101", "102", "103", "104", "105"])
-                self.assertEqual([row.change for row in rows], [None] * 5)
+                self.assertEqual([row.user_id for row in rows],
+                                 ["101", "102", "103", "104", "105", "108", "109", "110", "111", "112"])
+                # 群平均包含第十一名，排除 499 抽的群成员和群外账号。
+                self.assertEqual(render.call_args.kwargs, {"group_draws": 11000, "group_ssr": 77})
+                self.assertEqual([row.change for row in rows], [None] * 10)
                 self.assertEqual(rows[0].rate, CaptureRate(1000, 12, False))
                 self.assertEqual(rows[1].nickname, "QQ昵称")
                 self.assertEqual(rows[0].nickname, "超长群昵称" * 40)
@@ -68,6 +72,7 @@ class RankingTests(unittest.IsolatedAsyncioTestCase):
                 with Image.open(BytesIO(base64.b64decode(send.image.call_args.args[0]))) as image:
                     self.assertEqual(image.format, "PNG")
                     self.assertEqual(image.getpixel((120, 142)), (0, 0, 255))
+                    self.assertEqual(image.getpixel((120, 880)), (0, 0, 255))
 
                 history["fgo:CN:202"]["snapshots"][-1]["ssr_count"] = 13
                 history["fgo:CN:206"]["snapshots"][-1].update(total_draws=500, ssr_count=5)
@@ -78,10 +83,12 @@ class RankingTests(unittest.IsolatedAsyncioTestCase):
                 send.image.return_value = True
                 self.assertEqual(await command(), (True, "", True))
                 rows = render.call_args.args[0]
-                self.assertEqual([row.user_id for row in rows], ["102", "101", "103", "106", "104"])
-                self.assertEqual([row.change for row in rows], [1, -1, 0, None, -1])
+                self.assertEqual([row.user_id for row in rows],
+                                 ["102", "101", "103", "106", "104", "105", "108", "109", "110", "111"])
+                self.assertEqual(render.call_args.kwargs, {"group_draws": 11500, "group_ssr": 84})
+                self.assertEqual([row.change for row in rows], [1, -1, 0, None, -1, -1, -1, -1, -1, -1])
                 self.assertEqual(await command("456"), (True, "", True))
-                self.assertEqual([row.change for row in render.call_args.args[0]], [None] * 5)
+                self.assertEqual([row.change for row in render.call_args.args[0]], [None] * 10)
                 importer.assert_not_called()
                 send.text.assert_not_awaited()
                 send.hybrid.assert_not_awaited()

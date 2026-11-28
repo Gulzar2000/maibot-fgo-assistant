@@ -32,7 +32,7 @@ from .gacha.downloader import build_card_name_map
 from .gacha.statistics import format_draw_statistics
 from .gacha.accounts import AccountStore, qr_image
 from .gacha.rate_chart import CaptureReport
-from .gacha.ranking import build_ranking, fetch_avatars, render_ranking
+from .gacha.ranking import RANK_LIMIT, build_ranking, fetch_avatars, render_ranking
 from .gacha.account_protocol.errors import ExportError
 from .gacha.credentials import atomic_write, json_bytes, validate_credentials
 from .gacha.announcements import AnnouncementService
@@ -449,7 +449,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             "/fgo pools — 查看国服当前及未来卡池\n"
             "/fgo switch <卡池编号> [子池编号] — 切换模拟卡池\n"
             "/fgo stat — 查看累计模拟出率与评级\n"
-            "/fgo rank — 查看本群真实出率前五\n"
+            f"/fgo rank — 查看本群真实出率前 {RANK_LIMIT} 名\n"
             "\n"
             "模拟抽卡有每日额度和冷却，按QQ独立计算。\n"
             "单五星UP池支持330抽保底，切换卡池会重置保底进度。\n"
@@ -657,7 +657,7 @@ class FgoGachaPlugin(MaiBotPlugin):
 
     @Command(
         name="fgo_rank",
-        description="查看当前 QQ 群最近保存的真实出率前五",
+        description=f"查看当前 QQ 群最近保存的真实出率前 {RANK_LIMIT} 名",
         pattern=r"^/fgo\s+(?:rank|排行榜)\s*$",
     )
     async def cmd_rank(
@@ -689,9 +689,11 @@ class FgoGachaPlugin(MaiBotPlugin):
                     previous = json.loads(await asyncio.to_thread(path.read_bytes))
                 except FileNotFoundError:
                     previous = []
-                rows = build_ranking(rates, nicknames, previous)
+                rows, group_draws, group_ssr = build_ranking(rates, nicknames, previous)
                 avatars = await fetch_avatars(rows)
-                image = await asyncio.to_thread(render_ranking, rows, avatars, self.res_dir)
+                image = await asyncio.to_thread(
+                    render_ranking, rows, avatars, self.res_dir, group_draws=group_draws, group_ssr=group_ssr,
+                )
                 if not await self.ctx.send.image(image, stream_id):
                     raise RuntimeError("排行榜图片发送失败")
             except Exception:
