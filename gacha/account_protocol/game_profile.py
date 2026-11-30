@@ -37,7 +37,7 @@ def checked_profile(value):
     }:
         raise ExportError("LOCAL_PROFILE_INVALID")
     if (
-        value["version"] != "2.129.0"
+        value["version"] not in ("2.129.0", "2.129.1")
         or value["sdk_base"]
         != {
             "merchant_id": "1",
