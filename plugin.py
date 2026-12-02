@@ -462,7 +462,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             "/fgo 羁绊计算 或 /fgo 挖矿 — 查询羁绊剩余圣晶石与进度变化\n"
             "/fgo tree [兑换数] — 兑换青铜果实，省略数量则兑换最多可换个数\n"
             "/fgo tree HH:MM — 预约当天种树；/fgo tree cancel 取消登记\n"
-            "/fgo tree auto 或 /fgo 种树 自动 — 持续登记开机 5 分钟后及每天 08:00、17:00 和末班自动种树\n"
+            "/fgo tree auto 或 /fgo 种树 自动 — 持续登记每天 08:00、17:00 和末班种树，开机 5 分钟后每天最多额外尝试一次\n"
             "/fgo tree auto cancel 或 /fgo 种树 自动 取消 — 取消自动种树\n"
             "/fgo list — 管理员在 QQ 私聊查看种树登记\n"
             "\n"

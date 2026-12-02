@@ -50,29 +50,37 @@ class TreeScheduleStore:
     def __init__(self, path: Path):
         self.path = path
         self.jobs: Dict[str, Dict[str, str]] = {}
+        self._last_startup_date: Optional[str] = None
         self.lock = asyncio.Lock()
 
-    def _write(self, jobs: Dict[str, Dict[str, str]]) -> None:
+    def _write(self, jobs: Dict[str, Dict[str, str]], last_startup_date: Optional[str]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+        data = {"jobs": jobs, "last_startup_date": last_startup_date}
+        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(self.path)
 
-    async def _commit(self, jobs: Dict[str, Dict[str, str]]) -> None:
-        write = asyncio.create_task(asyncio.to_thread(self._write, jobs))
+    async def _commit(self, jobs: Dict[str, Dict[str, str]], *, startup_date: Optional[str] = None) -> None:
+        last_startup_date = self._last_startup_date if startup_date is None else startup_date
+        write = asyncio.create_task(asyncio.to_thread(self._write, jobs, last_startup_date))
         try:
             await asyncio.shield(write)
         except asyncio.CancelledError:
             # 卸载或命令取消时，等待后台写入结束再释放锁，避免磁盘与内存状态不同步。
             await write
             self.jobs = jobs
+            self._last_startup_date = last_startup_date
             raise
         self.jobs = jobs
+        self._last_startup_date = last_startup_date
 
     async def load(self, now: datetime, *, startup_id: str = "") -> None:
         async with self.lock:
             if await asyncio.to_thread(self.path.exists):
-                data = json.loads(await asyncio.to_thread(self.path.read_text, encoding="utf-8"))
+                saved = json.loads(await asyncio.to_thread(self.path.read_text, encoding="utf-8"))
+                # 兼容直接以 QQ 号为键的旧调度文件。
+                data = saved["jobs"] if "jobs" in saved else saved
+                self._last_startup_date = saved.get("last_startup_date")
                 jobs = {}
                 for qq, job in data.items():
                     if startup_id and "after" in job and "startup" not in job:
@@ -135,18 +143,24 @@ class TreeScheduleStore:
         async with self.lock:
             jobs = {}
             due = []
+            today = now.astimezone(CHINA_TZ).date().isoformat()
+            startup_date = None
             # 只看当前分钟及未来班次，跨天或休眠后不补跑错过的班次。
             current_minute = now.replace(second=0, microsecond=0)
             for qq, job in self.jobs.items():
                 if "after" in job:
                     after = max(datetime.fromisoformat(job["after"]), current_minute - timedelta.resolution)
-                    startup_due = bool(startup_id and job.get("startup") != startup_id)
+                    startup_pending = bool(startup_id and job.get("startup") != startup_id)
+                    startup_due = startup_pending and self._last_startup_date != today
                     if startup_due or next_auto_tree_time(cutoff, after) <= now:
                         # 开机与固定班次重合时只消费一次，末班之后仍保留登记。
                         due.append(job)
                         job = {**job, "after": now.isoformat()}
-                        if startup_due:
-                            job["startup"] = startup_id
+                    if startup_due:
+                        startup_date = today
+                    if startup_pending:
+                        # 当天即使跳过开机尝试，也消费本次开机机会，避免跨零点补跑。
+                        job = {**job, "startup": startup_id}
                     jobs[qq] = job
                 else:
                     at = datetime.fromisoformat(job["at"])
@@ -157,5 +171,5 @@ class TreeScheduleStore:
                             due.append(job)
             if jobs != self.jobs:
                 # 先持久推进或删除记录，再启动登录，重启后不会重复执行同一班次。
-                await self._commit(jobs)
+                await self._commit(jobs, startup_date=startup_date)
             return due

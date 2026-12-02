@@ -223,7 +223,7 @@ class TreeScheduleTests(unittest.IsolatedAsyncioTestCase):
             ["", "", self.instance._tree_startup_id],
         )
 
-    async def test_startup_attempts_once_per_bot_process_and_coalesces_with_fixed_slot(self):
+    async def test_startup_attempts_once_per_day_across_restarts_and_coalesces_with_fixed_slot(self):
         with patch.object(plugin, "tree_now", return_value=NOW.replace(hour=7)):
             await self.command("auto")
         restarted = TreeScheduleStore(self.path)
@@ -233,8 +233,15 @@ class TreeScheduleTests(unittest.IsolatedAsyncioTestCase):
         await restarted.load(morning, startup_id="new-bot")
         self.assertEqual(await restarted.take_due(morning, startup_id="new-bot"), [])
         noon = NOW.replace(hour=12)
-        self.assertEqual(len(await restarted.take_due(noon, startup_id="another-bot")), 1)
-        self.assertEqual((await restarted.pending(noon, "22:00"))[0][0], NOW.replace(hour=17))
+        restarted = TreeScheduleStore(self.path)
+        await restarted.load(noon, startup_id="another-bot")
+        self.assertEqual(await restarted.take_due(noon, startup_id="another-bot"), [])
+        self.assertEqual(len(await restarted.take_due(NOW.replace(hour=17), startup_id="another-bot")), 1)
+        next_day = noon + timedelta(days=1)
+        self.assertEqual(await restarted.take_due(next_day, startup_id="another-bot"), [])
+        restarted = TreeScheduleStore(self.path)
+        await restarted.load(next_day, startup_id="next-day-bot")
+        self.assertEqual(len(await restarted.take_due(next_day, startup_id="next-day-bot")), 1)
 
     async def test_auto_round_sends_one_notification_per_group_with_only_successes(self):
         await self.command("auto")
