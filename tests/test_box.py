@@ -1,10 +1,12 @@
-"""从者图鉴的正式持有判定。"""
+"""从者图鉴的正式持有与冠位实例判定。"""
 from pathlib import Path
+from PIL import Image, ImageDraw
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gacha.box import build_box_cards, owned_servants
+from gacha.box_image import _grand_portrait
 
 
 def card(instance: int, servant: int, status: int | str | None, np_level: int = 1) -> dict:
@@ -26,3 +28,37 @@ class BoxOwnershipTests(unittest.TestCase):
         index = {500300: {"type": "normal", "collectionNo": 62, "classId": 5}}
         cards = build_box_cards(cache, owned_servants({"cache": cache}), index)
         self.assertEqual([(entry.number, entry.np_level) for entry in cards], [(62, 1)])
+
+    def test_grand_assignment_selects_the_actual_copy(self):
+        normal = card(1, 100100, 0, np_level=5)
+        grand = card(2, 100100, 0, np_level=2)
+        grand["lv"] = 108
+        cache = {
+            "replaced": {"userSvt": [normal, grand], "userSvtGrand": [{"grandGraphId": 1, "userSvtId": "2"}]},
+            "updated": {"userSvtGrand": [{"grandGraphId": 1, "userSvtId": "1"}]},
+        }
+        index = {100100: {"type": "normal", "collectionNo": 2, "classId": 1}}
+
+        cards = build_box_cards(cache, owned_servants({"cache": cache}), index)
+
+        self.assertEqual([(entry.is_grand, entry.np_level, entry.level) for entry in cards], [(True, 2, 108)])
+
+    def test_grand_flag_is_used_only_when_assignment_table_is_missing(self):
+        owned = [dict(card(1, 100100, 0), grandSvt="1")]
+        index = {100100: {"type": "normal", "collectionNo": 2, "classId": 1}}
+        self.assertTrue(build_box_cards({}, owned, index)[0].is_grand)
+        self.assertFalse(build_box_cards({"replaced": {"userSvtGrand": []}}, owned, index)[0].is_grand)
+
+    def test_grand_badge_preserves_portrait_through_transparent_pixels(self):
+        original = Image.new("RGBA", (132, 144), "gold")
+        clean = Image.new("RGBA", (128, 128), "red")
+        badge = Image.new("RGBA", (40, 40))
+        ImageDraw.Draw(badge).rectangle((16, 16, 23, 23), fill="white")
+        badge.putpixel((38, 19), (255, 255, 255, 255))
+
+        result = _grand_portrait(original, clean, badge)
+
+        self.assertEqual(result.getpixel((19, 19)), (255, 255, 255, 255))
+        self.assertEqual(result.getpixel((38, 19)), (255, 255, 255, 255))
+        self.assertEqual(result.getpixel((12, 17)), (255, 0, 0, 255))
+        self.assertEqual(result.getpixel((45, 20)), (255, 215, 0, 255))

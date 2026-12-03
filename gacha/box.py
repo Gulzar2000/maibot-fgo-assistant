@@ -1,7 +1,7 @@
 """从当前持有卡片和国服从者索引生成图鉴数据。"""
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 import json
 import time
 
@@ -31,6 +31,8 @@ class BoxCard:
     ascension: int
     skills: Tuple[int, ...]
     append: Tuple[int, ...]
+    is_grand: bool = False
+    grand_face_url: Optional[str] = None
 
 
 def load_box_index(path: Path, servant_ids: List[int]) -> Dict[int, dict]:
@@ -66,6 +68,9 @@ def owned_servants(root: dict) -> List[dict]:
 
 
 def build_box_cards(cache: dict, owned: List[dict], index: Dict[int, dict]) -> List[BoxCard]:
+    grand_table_present = any("userSvtGrand" in cache.get(section, {}) for section in ("updated", "replaced"))
+    grand_instances = {count(row, "userSvtId")
+                       for row in table(cache, "userSvtGrand", "grandGraphId", required=False)}
     unlocked = {count(row, "svtId"): {int(slot): 1 for slot in row["unlockNums"]}
                 for row in table(cache, "userSvtAppendPassiveSkill", "svtId", required=False)}
     leveled = {}
@@ -75,7 +80,7 @@ def build_box_cards(cache: dict, owned: List[dict], index: Dict[int, dict]) -> L
             for slot, level in zip(row["appendPassiveSkillNums"], row["appendPassiveSkillLvs"], strict=True)
         }
 
-    # 同图鉴编号只展示一张实际卡。先选宝具等级，再比较同一张卡上的养成进度。
+    # 同图鉴编号只展示一张实际卡。优先选被设为冠位的实例，其余按宝具和养成进度比较。
     selected: Dict[int, Tuple[Tuple[int, ...], BoxCard]] = {}
     for row in owned:
         servant_id = count(row, "svtId")
@@ -84,13 +89,17 @@ def build_box_cards(cache: dict, owned: List[dict], index: Dict[int, dict]) -> L
             continue
         instance = count(row, "id")
         levels = unlocked.get(servant_id, {}) | leveled.get(instance, {})
+        # 部分旧数据只在持有记录上保留冠位标志。冠位表存在时，以其中的实际选定实例为准。
+        is_grand = instance in grand_instances if grand_table_present else row.get("grandSvt") in (1, "1")
         card = BoxCard(
             number=info["collectionNo"], class_id=info["classId"], level=count(row, "lv"),
             np_level=count(row, "treasureDeviceLv1"),
             ascension=count(row, "limitCount"), skills=tuple(count(row, f"skillLv{i}") for i in range(1, 4)),
             append=tuple(levels.get(slot, 0) for slot in APPEND_SLOTS),
+            is_grand=is_grand,
+            grand_face_url=info.get("face") if is_grand else None,
         )
-        rank = (card.np_level, card.ascension, sum(card.skills), sum(card.append), card.level, -instance)
+        rank = (card.is_grand, card.np_level, card.ascension, sum(card.skills), sum(card.append), card.level, -instance)
         current = selected.get(card.number)
         if current is None or rank > current[0]:
             selected[card.number] = rank, card

@@ -97,6 +97,14 @@ async def load_framed_servant(number: str, icon_dir: str, index: Dict[str, Dict[
     return None
 
 
+async def load_grand_face(number: str, icon_dir: str, url: str) -> Optional[Path]:
+    """缓存冠位卡片用于修复旧徽章位置的 Atlas 无框头像。"""
+    path = Path(icon_dir) / "cards" / "grand_faces" / f"svt_{number}.png"
+    if await download_file(url, str(path)):
+        return path
+    return None
+
+
 async def ensure_result_cards(result: List[dict], icon_dir: str) -> None:
     """按十一连实际结果补齐小图，网络下载与文件校验均不占用主事件循环。"""
     index = await load_thumbnail_index(icon_dir)

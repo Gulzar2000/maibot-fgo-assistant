@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 from time import monotonic
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from maibot_sdk import Command, Field, MaiBotPlugin, PluginConfigBase
 from pydantic import field_validator
 import asyncio
@@ -23,7 +23,9 @@ from .gacha.engine import (
     format_ten_pull_result_text,
 )
 from .gacha.pool_fetcher import fetch_pool_list
-from .gacha.card_assets import download_result_card, ensure_result_cards, load_framed_servant, load_thumbnail_index
+from .gacha.card_assets import (
+    download_result_card, ensure_result_cards, load_framed_servant, load_grand_face, load_thumbnail_index,
+)
 from .gacha.rate_builder import fetch_scheduled_pool_data
 from .gacha.pool_manager import DrawLimitError, PoolManager, normalize_qq_user_id
 from .gacha.pool_messages import build_nested_forward_nodes, format_pool_messages, split_message_blocks
@@ -911,22 +913,30 @@ class FgoGachaPlugin(MaiBotPlugin):
                 return
             semaphore = asyncio.Semaphore(6)
 
-            async def load_icon(number: str) -> Optional[Path]:
+            async def load_icon(
+                number: str, grand_face_url: Optional[str],
+            ) -> Tuple[Optional[Path], Optional[Path]]:
                 async with semaphore:
-                    if not cancel.is_set():
-                        return await load_framed_servant(number, icon_dir, index)
-                    return None
+                    if cancel.is_set():
+                        return None, None
+                    framed = await load_framed_servant(number, icon_dir, index)
+                    raw = None
+                    if framed is not None and grand_face_url and not cancel.is_set():
+                        raw = await load_grand_face(number, icon_dir, grand_face_url)
+                    return framed, raw
 
-            ready = await asyncio.gather(*(load_icon(number) for number in numbers))
+            ready = await asyncio.gather(*(load_icon(str(card.number), card.grand_face_url) for card in cards))
             if cancel.is_set():
                 return
-            missing = sum(not ok for ok in ready)
+            missing = sum(framed is None or (card.is_grand and raw is None)
+                          for card, (framed, raw) in zip(cards, ready))
             if missing:
                 await self.ctx.send.text(f"从者图鉴生成失败：有 {missing} 张头像下载失败，请稍后再试。", stream_id)
                 return
             artwork = {int(number): (path, index["svt"][number]["star"])
-                       for number, path in zip(numbers, ready) if path is not None}
-            image = await asyncio.to_thread(render_box, cards, artwork, self.res_dir)
+                       for number, (path, _) in zip(numbers, ready) if path is not None}
+            grand_faces = {int(number): raw for number, (_, raw) in zip(numbers, ready) if raw is not None}
+            image = await asyncio.to_thread(render_box, cards, artwork, self.res_dir, grand_faces)
             if not cancel.is_set() and not await self.ctx.send.image(image, stream_id):
                 raise ExportError("BOX_SEND_FAILED")
 
