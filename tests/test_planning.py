@@ -140,8 +140,20 @@ class PlanTests(unittest.TestCase):
         top["cache"]["replaced"]["userSvt"][0]["skillLv1"] = 0
         with self.assertRaises(PlanDataError):
             build_plan_report(top, metadata())
-        del top["cache"]["replaced"]["userSvtStorage"]
-        with self.assertRaises(ValueError):
+
+    def test_missing_storage_is_equivalent_to_empty_storage(self):
+        top, data = root(), metadata()
+        replaced = top["cache"]["replaced"]
+        del replaced["userSvtStorage"]
+        without_storage = build_plan_report(top, data)
+        replaced["userSvtStorage"] = []
+        self.assertEqual(without_storage, build_plan_report(top, data))
+        self.assertEqual(without_storage["total"], 1)
+
+    def test_missing_main_inventory_is_an_error(self):
+        top = root()
+        del top["cache"]["replaced"]["userSvt"]
+        with self.assertRaisesRegex(ValueError, "userSvt$"):
             build_plan_report(top, metadata())
 
     def test_full_inventory_produces_zero_shortage(self):

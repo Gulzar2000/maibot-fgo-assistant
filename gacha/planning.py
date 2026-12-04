@@ -135,7 +135,8 @@ def build_plan_report(root: dict, metadata: dict, previous: Optional[dict] = Non
             raise PlanDataError("追加技能等级无效。")
         append_levels[str(count(row, "userSvtId"))] = values
     # 背包与第二保管室均为当前持有；契约图鉴包含已出售从者，不用它推断持有。
-    for row in table(cache, "userSvt", "id") + table(cache, "userSvtStorage", "id"):
+    storage = table(cache, "userSvtStorage", "id", required=False)
+    for row in table(cache, "userSvt", "id") + storage:
         info = metadata["servants"].get(str(count(row, "svtId")))
         if info is None or info["collectionNo"] <= 0 or info["type"] not in ("normal", "heroine"):
             continue
