@@ -1,7 +1,7 @@
 """累计抽数与五星出率快照图；只绘制实际保存的观测点。"""
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 import base64
 import math
@@ -34,53 +34,6 @@ def draw_bounds(draws: List[int]) -> tuple[float, float]:
     low, high = min(draws), max(draws)
     padding = max(3, (high - low) * 0.08)
     return max(0, low - padding), high + padding
-
-
-def smooth_curve(coords: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
-    """单调三次 Hermite 插值，穿过观测点且不越过相邻点的出率范围。"""
-    def interpolate(run: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
-        if len(run) < 3:
-            return run[:]
-        widths = [b[0] - a[0] for a, b in zip(run, run[1:])]
-        slopes = [(b[1] - a[1]) / width for a, b, width in zip(run, run[1:], widths)]
-        tangents = [slopes[0]]
-        for i in range(1, len(run) - 1):
-            before, after = slopes[i-1], slopes[i]
-            if before * after <= 0:
-                tangents.append(0.0)
-            else:
-                # 按横轴间隔加权的调和平均，极值处切线置零以避免过冲。
-                w1, w2 = 2 * widths[i] + widths[i-1], widths[i] + 2 * widths[i-1]
-                tangents.append((w1 + w2) / (w1 / before + w2 / after))
-        tangents.append(slopes[-1])
-        result = [run[0]]
-        for i, width in enumerate(widths):
-            x0, y0 = run[i]
-            _, y1 = run[i+1]
-            steps = max(4, math.ceil(width / 2))
-            for j in range(1, steps):
-                t = j / steps
-                y = ((2*t**3 - 3*t**2 + 1)*y0 + (t**3 - 2*t**2 + t)*width*tangents[i]
-                     + (-2*t**3 + 3*t**2)*y1 + (t**3 - t**2)*width*tangents[i+1])
-                result.append((x0 + width*t, y))
-            result.append(run[i+1])
-        return result
-
-    if not coords:
-        return []
-    result: List[Tuple[float, float]] = []
-    run = [coords[0]]
-    for point in coords[1:]:
-        if point == run[-1]:
-            continue  # 同位置观测只合并绘图路径，原始历史和标记均保留。
-        if point[0] <= run[-1][0]:
-            result.extend(interpolate(run))
-            # 同抽数出率变化、抽数回退仍按原顺序直连，不能伪造横轴间隔。
-            run = [point]
-        else:
-            run.append(point)
-    result.extend(interpolate(run))
-    return result
 
 
 def render_rate_chart(points: List[Dict[str, Any]]) -> Optional[str]:
@@ -147,8 +100,7 @@ def render_rate_chart(points: List[Dict[str, Any]]) -> Optional[str]:
     canvas.text(((left+right)/2, 431), "累计有效抽卡数（抽）", font=small, fill=muted, anchor="mt")
     coords = [(left+(x-xmin)/(xmax-xmin)*(right-left), bottom-(y-ymin)/(ymax-ymin)*(bottom-top))
               for x, y in zip(draws, rates)]
-    # 曲线和标记在局部透明层以四倍分辨率绘制，再缩回成品尺寸抗锯齿。
-    # 插值也使用放大后的坐标，提高近水平曲线的采样密度。
+    # 折线和标记在局部透明层以四倍分辨率绘制，再缩回成品尺寸抗锯齿。
     scale = 4
     origin = (left-8, top-8)
     layer_size = (right-left+16, bottom-top+16)
@@ -156,7 +108,7 @@ def render_rate_chart(points: List[Dict[str, Any]]) -> Optional[str]:
     line_draw = ImageDraw.Draw(layer)
     scaled = [((x-origin[0])*scale, (y-origin[1])*scale) for x, y in coords]
     if len(coords) > 1:
-        line_draw.line(smooth_curve(scaled), fill=accent, width=2*scale, joint="curve")
+        line_draw.line(scaled, fill=accent, width=2*scale, joint="curve")
     for x, y in scaled:
         radius = 2*scale
         line_draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=accent)
@@ -174,7 +126,7 @@ def render_rate_chart(points: List[Dict[str, Any]]) -> Optional[str]:
     mascot.thumbnail((143, 181), Image.Resampling.LANCZOS)
     image.alpha_composite(mascot, (633+(143-mascot.width)//2, 447-mascot.height))
     canvas.text((30, 470), f"{points[0]['day']} — {points[-1]['day']}  ·  抓包时的累计出率", font=small, fill=muted)
-    note = "首个观测点，继续抓包即可连成曲线" if len(points) == 1 else "按抓包顺序连线 · 相同抽数的记录也保留"
+    note = "首个观测点，继续抓包即可连成折线" if len(points) == 1 else "按抓包顺序连线 · 相同抽数的记录也保留"
     canvas.text((30, 494), note, font=small, fill=muted)
     buffer = BytesIO()
     # 固定小尺寸并压缩调色板，减少 QQ 图片体积；文字仍保留原尺寸清晰度。

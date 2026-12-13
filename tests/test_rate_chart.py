@@ -1,8 +1,8 @@
 """历史迁移、局部坐标与 QQ 图文发送的离线验证。"""
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
-from PIL import Image
+from unittest.mock import AsyncMock, patch
+from PIL import Image, ImageDraw
 import asyncio
 import base64
 import unittest
@@ -11,7 +11,7 @@ from test_pool_query import plugin
 from test_pool_query import ROOT
 from gacha.rate_mascot import CONTEXT_MASCOTS, load_mascot
 from gacha.rate_quips import QUIPS
-from gacha.rate_chart import draw_bounds, history_points, render_rate_chart, smooth_curve
+from gacha.rate_chart import draw_bounds, history_points, render_rate_chart
 
 
 class RateChartTests(unittest.TestCase):
@@ -29,20 +29,33 @@ class RateChartTests(unittest.TestCase):
                 if case in [[(1000, 12)], [(1000, 9)], [(1000, 8)], [(1000, 15), (1000, 16)]]:
                     self.assertGreater(sprite.height, sprite.width * 1.15)
 
-    def test_smoothing_preserves_observations_without_overshoot(self):
-        points = [(0, 2), (20, 5), (21, 1), (80, 1), (100, 4)]
-        curve = smooth_curve(points)
-        self.assertGreater(len(curve), len(points))
-        for point in points:
-            self.assertIn(point, curve)
-        for a, b in zip(points, points[1:]):
-            for x, y in curve:
-                if a[0] <= x <= b[0]:
-                    self.assertGreaterEqual(y, min(a[1], b[1]) - 1e-10)
-                    self.assertLessEqual(y, max(a[1], b[1]) + 1e-10)
-        repeated = [(10, 2), (10, 2), (10, 3), (9, 1)]
-        self.assertEqual(smooth_curve(repeated), [(10, 2), (10, 3), (9, 1)])
-        self.assertEqual(smooth_curve([(10, 2)]), [(10, 2)])
+    def test_rate_chart_draws_straight_polyline_without_interpolation(self):
+        points = [
+            {"day": "2026-11-01", "total_draws": 100, "ssr_count": 1},
+            {"day": "2026-11-02", "total_draws": 200, "ssr_count": 4},
+            {"day": "2026-11-03", "total_draws": 300, "ssr_count": 2},
+            {"day": "2026-11-04", "total_draws": 450, "ssr_count": 6},
+        ]
+        line_calls = []
+        original_line = ImageDraw.ImageDraw.line
+
+        def record_line(draw_self, xy, *args, **kwargs):
+            line_calls.append((list(xy), kwargs))
+            return original_line(draw_self, xy, *args, **kwargs)
+
+        with patch.object(ImageDraw.ImageDraw, "line", record_line):
+            encoded = render_rate_chart(points)
+
+        with Image.open(BytesIO(base64.b64decode(encoded))) as image:
+            self.assertEqual(image.size, (800, 520))
+
+        polyline_calls = [xy for xy, kwargs in line_calls if kwargs.get("fill") == "#ce755f"]
+        self.assertEqual(len(polyline_calls), 1)
+        self.assertEqual(len(polyline_calls[0]), len(points))
+
+        repeated = [points[0], points[0], points[1], {"day": "2026-11-05", "total_draws": 150, "ssr_count": 2}]
+        with Image.open(BytesIO(base64.b64decode(render_rate_chart(repeated)))) as image:
+            self.assertEqual(image.size, (800, 520))
 
     def test_legacy_point_is_preserved_and_not_aliased(self):
         old = {"day": "2026-11-07", "total_draws": 4919, "ssr_count": 55, "estimated": True}
