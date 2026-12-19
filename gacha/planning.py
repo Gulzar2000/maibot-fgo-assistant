@@ -9,6 +9,7 @@ import json
 import re
 import time
 
+from .box import PLAYABLE_TYPES, owned_servants
 from .credentials import atomic_write, json_bytes
 from .downloader import _fetch_bytes_sync
 from .events import CHINA_TZ
@@ -134,11 +135,10 @@ def build_plan_report(root: dict, metadata: dict, previous: Optional[dict] = Non
         if any(not 0 <= level <= 10 for level in values.values()):
             raise PlanDataError("追加技能等级无效。")
         append_levels[str(count(row, "userSvtId"))] = values
-    # 背包与第二保管室均为当前持有；契约图鉴包含已出售从者，不用它推断持有。
-    storage = table(cache, "userSvtStorage", "id", required=False)
-    for row in table(cache, "userSvt", "id") + storage:
+    # 与从者图鉴共用背包和第二保管室的持有判定，排除已离队记录。
+    for row in owned_servants(root):
         info = metadata["servants"].get(str(count(row, "svtId")))
-        if info is None or info["collectionNo"] <= 0 or info["type"] not in ("normal", "heroine"):
+        if info is None or info["collectionNo"] <= 0 or info["type"] not in PLAYABLE_TYPES:
             continue
         ascension = min(4, count(row, "limitCount"))
         skills = [count(row, f"skillLv{i}") for i in range(1, 4)]

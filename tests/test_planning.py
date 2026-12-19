@@ -94,6 +94,16 @@ class PlanStoreTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_withdrawn_cards_do_not_count_toward_progress_or_costs(self):
+        top, data = root(), metadata()
+        replaced = top["cache"]["replaced"]
+        expected = build_plan_report(top, data)
+        replaced["userSvt"][0]["status"] = "16"
+        replaced["userSvt"].append(dict(card(3, 0, [1, 1, 1]), status="22"))
+        replaced["userSvtStorage"].append(dict(card(1, 4, [10, 10, 10], instance=99), status=4))
+
+        self.assertEqual(build_plan_report(top, data), expected)
+
     def test_four_targets_consume_inventory_once_and_include_storage_locks_but_no_level10_cost(self):
         report = build_plan_report(root(), metadata(), include_grand=True)
         rows = {row["id"]: row for row in report["items"]}
