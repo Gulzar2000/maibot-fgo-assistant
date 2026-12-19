@@ -22,7 +22,8 @@ from .gacha.engine import (
     format_hundred_pull_result_text,
     format_ten_pull_result_text,
 )
-from .gacha.pool_fetcher import fetch_pool_list
+from .gacha.fortune import daily_fortune
+from .gacha.pool_fetcher import CHINA_TZ, fetch_pool_list
 from .gacha.card_assets import (
     download_result_card, ensure_result_cards, load_framed_servant, load_grand_face, load_thumbnail_index,
 )
@@ -434,6 +435,32 @@ class FgoGachaPlugin(MaiBotPlugin):
         except Exception:
             pass
 
+    @Command(name="fgo_daily_fortune", description="抽取今日固定的从者塔罗牌及静态牌义",
+             pattern=r"^/fgo[ \t]+今日运势[ \t]*$")
+    async def cmd_daily_fortune(self, stream_id: str = "", user_id: str = "", platform: str = "",
+                                group_id: str = "", **kwargs) -> Tuple[bool, str, bool]:
+        if platform != "qq" or not stream_id:
+            return True, "今日运势仅支持 QQ 会话。", True
+        try:
+            account = normalize_qq_user_id(user_id)
+        except ValueError as error:
+            return True, str(error), True
+        try:
+            text, image = await asyncio.to_thread(daily_fortune, account, datetime.now(CHINA_TZ).date())
+        except (OSError, ValueError, KeyError, TypeError):
+            logger.exception("今日运势卡面或塔罗释义读取失败")
+            return True, "今日运势读取失败，请检查影法师卡面和 tarot_plugin 的 tarots.json。", True
+        segments: List[Dict[str, Any]] = []
+        if group_id:
+            segments.append({"type": "at", "data": {"target_user_id": account}})
+        segments.extend([
+            {"type": "image", "binary_data_base64": image},
+            {"type": "text", "content": "\n" + text},
+        ])
+        if not await self.ctx.send.hybrid(segments, stream_id):
+            return True, "今日运势发送失败，请稍后重试。", True
+        return True, "", True
+
     # === /fgo help — 指令帮助 ===
 
     @Command(
@@ -444,6 +471,7 @@ class FgoGachaPlugin(MaiBotPlugin):
     async def cmd_help(self, stream_id: str = "", **kwargs) -> tuple[bool, str, bool]:
         text = (
             "FGO小助手\n"
+            "/fgo 今日运势 — 每个 QQ 每天固定一张从者塔罗牌\n"
             "\n"
             "【模拟抽卡】\n"
             "/fgo 10 — 模拟十一连\n"

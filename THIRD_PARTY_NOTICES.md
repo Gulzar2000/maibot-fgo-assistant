@@ -1,5 +1,7 @@
 # 第三方来源
 
+今日运势使用 STAR影法師 的 [Fate 塔罗牌](https://fgogamemeister.com/archives/18019041.html)，皇帝和月亮取自[作者合图](https://pbs.twimg.com/media/D5e09zvU8AAHKV4?format=jpg&name=orig)。仅在本地配置，未确认再分发许可。静态释义直接读取同级 tarot_plugin 的 tarots.json。
+
 - 原始抽卡项目：[kcn3388/fgogacha](https://github.com/kcn3388/fgogacha)。保留原作归属；整理时未在其 master 分支发现根目录 LICENSE 或 LICENSE.txt，不能将本仓库新增代码的 MIT 声明视为对原作的重新授权。
 - 游戏协议辅助模块来自 [ayamedog/fgo-stat-exporter](https://github.com/ayamedog/fgo-stat-exporter)，其 MIT 许可证和来源提交分别保留于 [gacha/account_protocol/LICENSE](gacha/account_protocol/LICENSE)、[UPSTREAM.md](gacha/account_protocol/UPSTREAM.md)。
 - 游戏图像与角色版权属于 TYPE-MOON / FGO PROJECT 等原权利人，不包含在代码 MIT 许可中。素材来源见 [出率图素材](res/rate_chart/SOURCES.md)、[召唤背景](res/summon_background.source.md)。
