@@ -15,6 +15,7 @@ from .real_statistics import count, table
 
 DATA_URL = "https://api.atlasacademy.io/export/CN/nice_servant.json"
 ENTITY_URL = "https://api.atlasacademy.io/repo/CN/master/mstSvt.json"
+BOND_METADATA_SCHEMA = 3
 MASH_SVT_ID = "800100"
 # 国服普通羁绊奖励。安哥拉曼纽实际为 6~9 绊各 2 石，不能套用一星。
 REWARDS = {0: {6: 2, 7: 2, 8: 2, 9: 2}, 1: {9: 1}, 2: {8: 1, 9: 1},
@@ -42,6 +43,8 @@ def download_metadata() -> dict:
         if response.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
     source = json.loads(raw)
+    entities = json.loads(_fetch_bytes_sync(ENTITY_URL))
+    class_ids = {row["id"]: row["classId"] for row in entities}
     servants = {}
     for row in source:
         ident = str(row["id"])
@@ -49,15 +52,15 @@ def download_metadata() -> dict:
             servants[ident] = {"excluded": True}
             continue
         servants[ident] = {"id": row["id"], "no": row["collectionNo"], "name": row["name"],
-                           "rarity": row["rarity"], "growth": row["bondGrowth"],
+                           "rarity": row["rarity"], "growth": row["bondGrowth"], "class_id": class_ids[row["id"]],
                            "excluded": row["type"] == "heroine" and ident != MASH_SVT_ID}
     # 礼装也可能出现在图鉴表中；必须按真实索引排除，不能按 ID 范围猜测。
     for row in json.loads(_fetch_bytes_sync("https://api.atlasacademy.io/export/CN/basic_equip.json")):
         servants[str(row["id"])] = {"excluded": True}
-    add_noncollection_entities(servants, json.loads(_fetch_bytes_sync(ENTITY_URL)))
+    add_noncollection_entities(servants, entities)
     if len([row for row in servants.values() if not row["excluded"]]) < 300:
         raise BondDataError("国服羁绊数据不完整，请联系管理员更新。")
-    return {"schema": 2, "region": "CN", "fetched_at": time.time(), "servants": servants}
+    return {"schema": BOND_METADATA_SCHEMA, "region": "CN", "fetched_at": time.time(), "servants": servants}
 
 
 class BondStore:
@@ -69,9 +72,9 @@ class BondStore:
         with self._lock:
             data = json.loads(self.path.read_bytes()) if self.path.exists() else None
             if data is not None:
-                if data["schema"] not in (1, 2) or data["region"] != "CN":
+                if data["schema"] not in (1, 2, BOND_METADATA_SCHEMA) or data["region"] != "CN":
                     raise BondDataError("羁绊缓存格式无效，请联系管理员。")
-                if data["schema"] == 2 and not refresh and time.time() < cache_expiry(data["fetched_at"]):
+                if data["schema"] == BOND_METADATA_SCHEMA and not refresh and time.time() < cache_expiry(data["fetched_at"]):
                     return data
             data = download_metadata()
             atomic_write(self.path, json_bytes(data))
@@ -126,7 +129,7 @@ def build_bond_report(root: dict, metadata: dict, previous: Optional[dict] = Non
         normal = sum(value for level, value in schedule.items() if rank < level <= 9)
         dream = max(0, cap - max(10, rank)) * 30
         earned = sum(value for level, value in schedule.items() if level <= rank)
-        current = {"key": str(info["no"]), "name": info["name"], "rarity": info["rarity"],
+        current = {"key": str(info["no"]), "name": info["name"], "rarity": info["rarity"], "class_id": info["class_id"],
                    "rank": rank, "cap": cap, "exp": exp, "is_mash": is_mash,
                    "next": max(0, growth[rank] - exp) if rank < cap else None,
                    "normal": normal, "dream": dream, "earned": earned,
@@ -170,7 +173,7 @@ def compare_snapshots(current: dict, previous: Optional[dict]) -> Optional[dict]
     for key, row in new.items():
         if key not in old:
             added += 1
-            changes.append(f"新增：{row['name']}（{row['rank']}/{row['cap']} 绊）")
+            changes.append({"class_id": row["class_id"], "text": f"{row['name']}：新增（{row['rank']}/{row['cap']} 绊）"})
             continue
         before = old[key]
         if row["rank"] < before["rank"] or row["cap"] < before["cap"]:
@@ -179,7 +182,10 @@ def compare_snapshots(current: dict, previous: Optional[dict]) -> Optional[dict]
         gained += sum(value for level, value in schedule.items() if before["rank"] < level <= row["rank"])
         unlocked += (max(10, row["cap"]) - max(10, before["cap"])) * 30
         if row["rank"] != before["rank"] or row["cap"] != before["cap"]:
-            changes.append(f"{row['name']}：{before['rank']}/{before['cap']} → {row['rank']}/{row['cap']} 绊")
+            changes.append({
+                "class_id": row["class_id"],
+                "text": f"{row['name']}：{before['rank']}/{before['cap']} → {row['rank']}/{row['cap']} 绊",
+            })
     return {"since": previous["captured_at"], "gained": gained, "unlocked": unlocked,
             "added": added, "missing": len(old.keys() - new.keys()), "changes": changes,
             "delta": current["remaining"] - previous["remaining"]}

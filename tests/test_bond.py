@@ -21,7 +21,7 @@ from gacha.bond_image import render_bond_report
 
 
 def metadata() -> dict:
-    entries = {str(i): {"id": i, "no": i, "name": f"测试从者{i}", "rarity": rarity,
+    entries = {str(i): {"id": i, "no": i, "name": f"测试从者{i}", "rarity": rarity, "class_id": i,
                        "growth": [100 * n for n in range(1, 16)], "excluded": False}
                for i, rarity in enumerate((5, 4, 3, 2, 1, 0), 1)}
     entries["99"] = {"excluded": True}
@@ -107,13 +107,17 @@ class BondTests(unittest.TestCase):
     def test_old_metadata_schema_refreshes_before_login(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "metadata.json"
-            old = metadata()
-            old["fetched_at"] = 9999999999
-            path.write_text(json.dumps(old), encoding="utf-8")
-            fresh = dict(old, schema=2)
-            with patch("gacha.bond.download_metadata", return_value=fresh) as refresh:
-                self.assertEqual(BondStore(path).load()["schema"], 2)
-                refresh.assert_called_once()
+            fresh = dict(metadata(), schema=3, fetched_at=9999999999)
+            for schema in (1, 2):
+                with self.subTest(schema=schema):
+                    old = dict(metadata(), schema=schema, fetched_at=9999999999)
+                    del old["servants"]["1"]["class_id"]
+                    path.write_text(json.dumps(old), encoding="utf-8")
+                    with patch("gacha.bond.download_metadata", return_value=fresh) as refresh:
+                        store = BondStore(path)
+                        self.assertEqual(store.load(), fresh)
+                        self.assertEqual(store.load(), fresh)
+                        refresh.assert_called_once()
 
     def test_star_rewards_zero_and_dream_boundaries(self):
         data = metadata()
@@ -165,12 +169,14 @@ class BondTests(unittest.TestCase):
     def test_compare_does_not_treat_net_change_as_earned(self):
         data = metadata()
         old = build_bond_report(root(collection(1, 10, 11)), data)
+        del old["servants"][0]["class_id"]
         new = build_bond_report(root(collection(1, 11, 13), collection(2, 5)), data, old)
         comparison = new["comparison"]
         self.assertEqual(comparison["gained"], 30)
         self.assertEqual(comparison["unlocked"], 60)
         self.assertEqual(comparison["added"], 1)
         self.assertEqual(comparison["delta"], 38)
+        self.assertEqual([change["class_id"] for change in comparison["changes"]], [1, 2])
         old["account"] = "456"
         with self.assertRaisesRegex(BondDataError, "账号不一致"):
             build_bond_report(root(collection(1, 11, 13)), data, old)

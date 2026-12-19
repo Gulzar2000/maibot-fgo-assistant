@@ -1,31 +1,56 @@
 """将羁绊矿量与上次查询变化绘制为一张 QQ 报告图。"""
 from io import BytesIO
-from typing import List
+from pathlib import Path
+from typing import List, Optional
 from PIL import Image, ImageDraw, ImageFont
 import base64
 
 from .image_gen import _find_font
 
 
+MARGIN = 48
+ICON_X = 90
+ICON_SIZE = 30
+ICON_GUTTER = ICON_SIZE + 8
+
+
 def render_bond_report(report: dict, res_dir: str) -> str:
     fonts = {size: ImageFont.truetype(_find_font(res_dir), size) for size in (23, 27, 32, 45, 82)}
     measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     lines = []
+    badges = []
+    icons = {}
     y = 40
 
-    def text(value: str, size: int = 27, color: str = "#20334C") -> None:
+    def text(value: str, size: int = 27, color: str = "#20334C", *, x: int = MARGIN) -> None:
         nonlocal y
         line = ""
         for char in value:
-            if char == "\n" or (line and measure.textlength(line + char, font=fonts[size]) > 930):
-                lines.append((48, y, line, size, color))
+            if char == "\n" or (line and measure.textlength(line + char, font=fonts[size]) > 1024 - MARGIN - x):
+                lines.append((x, y, line, size, color))
                 y += size + 14
                 line = "" if char == "\n" else char
             else:
                 line += char
         if line:
-            lines.append((48, y, line, size, color))
+            lines.append((x, y, line, size, color))
             y += size + 14
+
+    def servant_text(
+        value: str, class_id: int, size: int = 27, *, icon_x: int = ICON_X, rank: Optional[int] = None
+    ) -> None:
+        if class_id not in icons:
+            with Image.open(Path(res_dir) / "class_icons" / f"class-{class_id}.png") as source:
+                icon = source.convert("RGBA")
+                icon.thumbnail((ICON_SIZE, ICON_SIZE), Image.Resampling.LANCZOS)
+                icons[class_id] = icon
+        icon = icons[class_id]
+        _, top, _, bottom = fonts[size].getbbox("从")
+        badges.append((icon_x + (ICON_SIZE - icon.width) // 2, y + (top + bottom - icon.height) // 2, icon))
+        if rank is not None:
+            lines.append((MARGIN, y, f"{rank:02}", size, "#20334C"))
+        # 从者名和折行共用同一列，排名与职阶图标只绘制在首行。
+        text(value, size, x=icon_x + ICON_GUTTER)
 
     def section(title: str) -> None:
         nonlocal y
@@ -62,15 +87,17 @@ def render_bond_report(report: dict, res_dir: str) -> str:
     if not top:
         text("当前上限内的羁绊圣晶石奖励已全部获得。")
     for index, row in enumerate(top, 1):
-        text(f"{index:02}  {row['name']}  {row['rank']}/{row['cap']} 绊  +{row['remaining']} 石")
+        servant_text(f"{row['name']}  {row['rank']}/{row['cap']} 绊  +{row['remaining']} 石",
+                     row["class_id"], rank=index)
     section("03  已喂梦火 · 奖励尚未获得")
     dream_rows: List[dict] = sorted((row for row in report["servants"] if row["dream"]),
                                     key=lambda row: (-row["dream"], row["next"], row["name"]))
     if not dream_rows:
         text("暂无已解锁且尚未获得的梦火段奖励。")
     for row in dream_rows:
-        text(f"{row['name']}  {row['rank']}/{row['cap']} 绊  待兑现 {row['dream'] // 30} 个 / {row['dream']} 石")
-        text(f"距下一级 {row['next']:,} 经验", 23, "#63738A")
+        servant_text(f"{row['name']}  {row['rank']}/{row['cap']} 绊  待兑现 {row['dream'] // 30} 个 / {row['dream']} 石",
+                     row["class_id"], icon_x=MARGIN)
+        text(f"距下一级 {row['next']:,} 经验", 23, "#63738A", x=MARGIN + ICON_GUTTER)
     section("04  与上次查询对比")
     comparison = report["comparison"]
     if comparison is None:
@@ -82,7 +109,7 @@ def render_bond_report(report: dict, res_dir: str) -> str:
         if comparison["missing"]:
             text(f"上次有 {comparison['missing']} 名从者本次未出现，未推算其收益。", 23, "#A36615")
         for change in comparison["changes"]:
-            text(change, 23)
+            servant_text(change["text"], change["class_id"], 23)
         if not comparison["changes"]:
             text("从者羁绊等级及上限没有变化。", 23, "#63738A")
     section("计算口径")
@@ -94,6 +121,8 @@ def render_bond_report(report: dict, res_dir: str) -> str:
     canvas = Image.new("RGB", (1024, y + 42), "#F3F6FA")
     draw = ImageDraw.Draw(canvas)
     draw.rectangle((0, 0, 12, canvas.height), fill="#087F8C")
+    for x, top_y, icon in badges:
+        canvas.paste(icon, (x, top_y), icon)
     for x, top_y, value, size, color in lines:
         draw.text((x, top_y), value, font=fonts[size], fill=color)
     output = BytesIO()
