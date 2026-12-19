@@ -1,5 +1,4 @@
 # 本机配置与授权材料
-/res/star_tarot/
 /private/*
 /config*.toml
 !/config.example.toml

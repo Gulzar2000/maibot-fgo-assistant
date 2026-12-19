@@ -9,7 +9,7 @@ import base64
 import json
 
 ROOT = Path(__file__).resolve().parents[1]
-MEANINGS = ROOT.parent / "tarot_plugin" / "tarot_data" / "tarots.json"
+MEANINGS = ROOT / "res" / "tarot_meanings.json"
 
 
 def daily_fortune(account: str, day: date) -> Tuple[str, str]:

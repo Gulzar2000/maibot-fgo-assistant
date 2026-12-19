@@ -449,7 +449,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             text, image = await asyncio.to_thread(daily_fortune, account, datetime.now(CHINA_TZ).date())
         except (OSError, ValueError, KeyError, TypeError):
             logger.exception("今日运势卡面或塔罗释义读取失败")
-            return True, "今日运势读取失败，请检查影法师卡面和 tarot_plugin 的 tarots.json。", True
+            return True, "今日运势读取失败，请检查影法师卡面和 res/tarot_meanings.json。", True
         segments: List[Dict[str, Any]] = []
         if group_id:
             segments.append({"type": "at", "data": {"target_user_id": account}})

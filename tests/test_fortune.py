@@ -1,12 +1,25 @@
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import json
 import unittest
 
+from gacha import fortune
 from test_pool_query import plugin
 
 
 class FortuneTest(unittest.IsolatedAsyncioTestCase):
+    def test_bundled_major_arcana_meanings(self):
+        self.assertEqual(fortune.MEANINGS, fortune.ROOT / "res" / "tarot_meanings.json")
+        data = json.loads(fortune.MEANINGS.read_text(encoding="utf-8"))
+        self.assertEqual(set(data), {str(i) for i in range(22)})
+        for card in data.values():
+            self.assertTrue(card["name"])
+            self.assertTrue(card["info"]["description"])
+            self.assertTrue(card["info"]["reverseDescription"])
+        self.assertIn("无谓的牺牲", data["12"]["info"]["reverseDescription"])
+        self.assertNotIn("无畏的牺牲", data["12"]["info"]["reverseDescription"])
+
     async def test_account_and_date(self):
         send = AsyncMock()
         bot = SimpleNamespace(ctx=SimpleNamespace(send=send))

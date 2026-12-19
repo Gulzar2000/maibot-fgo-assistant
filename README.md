@@ -1,6 +1,6 @@
 # FGO小助手
 
-`/fgo 今日运势` 按 QQ 号和北京时间自然日抽取固定的牌与方向，跨群和私聊一致。仅展示静态牌义，不接受问题。需同级目录 `tarot_plugin/tarot_data/tarots.json` 与本地 `res/star_tarot/` 卡面。
+`/fgo 今日运势` 按 QQ 号和北京时间自然日抽取固定的牌与方向，跨群和私聊一致。仅展示静态牌义，不接受问题。大阿尔卡纳静态牌义与卡面随仓库内置于 `res/tarot_meanings.json` 与 `res/star_tarot/`。
 
 基于 [kcn3388/fgogacha](https://github.com/kcn3388/fgogacha) 移植并扩展的 MaiBot 插件，提供 FGO 模拟抽卡、活动与素材查询、真实出率统计、羁绊挖矿计算和账号绑定功能。
 
