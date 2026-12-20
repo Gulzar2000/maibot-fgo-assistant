@@ -6,7 +6,7 @@
   "name": "FGO小助手",
   "description": "面向 FGO 国服的 QQ 助手，支持模拟抽卡、卡池与活动查询、素材来源、真实出率统计、羁绊挖矿计算及青铜果实兑换。",
   "author": {
-    "name": "Gulzar2000（维护；原作 kcn3388）",
+    "name": "Gulzar2000",
     "url": "https://github.com/Gulzar2000"
   },
   "license": "MIT",

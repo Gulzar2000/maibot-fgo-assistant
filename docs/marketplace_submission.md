@@ -5,7 +5,7 @@
 - 名称：FGO小助手
 - 插件 ID：`maibot-community.fgogacha`
 - 分类：游戏娱乐（`game`）
-- 维护者：Gulzar2000；原作：kcn3388/fgogacha
+- 作者：Gulzar2000
 - 仓库：https://github.com/Gulzar2000/maibot-fgo-assistant
 - 首个市场版本：`1.4.0`，标签 `v1.4.0`
 
@@ -30,7 +30,7 @@
 
 登录凭据通过 Windows DPAPI 按系统用户加密保存，支持解除绑定。公开仓库不包含账号凭据、协议密钥、实例绑定密钥或真实抓包数据。活动预估时间和收益数据以国服实际实装为准。
 
-声明兼容范围：MaiBot 1.0.0～1.3.19、插件 SDK 2.12.0～2.21.0，Python 3.12 起。原作、第三方代码和图像来源保留于 README 与 THIRD_PARTY_NOTICES.md。
+声明兼容范围：MaiBot 1.0.0～1.3.19、插件 SDK 2.12.0～2.21.0，Python 3.12 起。第三方代码和图像来源保留于 README 与 THIRD_PARTY_NOTICES.md。
 
 ## GitHub Release 说明
 

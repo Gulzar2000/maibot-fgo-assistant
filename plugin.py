@@ -1,7 +1,7 @@
 """FGO小助手 - MaiBot 插件
 
-基于 kcn3388/fgogacha 移植，提供 FGO 模拟抽卡功能。
-支持十连/百连、卡池切换、日替卡池、在线数据更新。
+面向 FGO 国服的 QQ 助手插件，提供模拟抽卡、卡池与活动查询、素材来源、
+真实出率统计、羁绊挖矿计算、养成规划、从者图鉴及青铜果实兑换等功能。
 """
 from datetime import datetime
 from functools import partial

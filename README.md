@@ -2,7 +2,7 @@
 
 `/fgo 今日运势` 按 QQ 号和北京时间自然日抽取固定的牌与方向，跨群和私聊一致。仅展示静态牌义，不接受问题。大阿尔卡纳静态牌义与卡面随仓库内置于 `res/tarot_meanings.json` 与 `res/star_tarot/`。
 
-基于 [kcn3388/fgogacha](https://github.com/kcn3388/fgogacha) 移植并扩展的 MaiBot 插件，提供 FGO 模拟抽卡、活动与素材查询、真实出率统计、羁绊挖矿计算和账号绑定功能。
+面向 FGO 国服的 MaiBot 插件，提供 FGO 模拟抽卡、活动与素材查询、真实出率统计、羁绊挖矿计算和账号绑定功能。
 
 本项目仓库：[Gulzar2000/maibot-fgo-assistant](https://github.com/Gulzar2000/maibot-fgo-assistant)。第三方代码和图像来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
