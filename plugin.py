@@ -52,7 +52,8 @@ from .gacha.tree_schedule import (
 )
 
 logger = logging.getLogger(__name__)
-HELP_AUTO_RECALL_SECONDS = 10
+HELP_RECALL_DEFAULT_SECONDS = 10
+HELP_RECALL_MAX_SECONDS = 120
 TREE_STARTUP_DELAY_SECONDS = 5 * 60
 
 
@@ -130,7 +131,7 @@ class PluginSectionConfig(PluginConfigBase):
     __ui_icon__ = "package"
     __ui_order__ = 0
     enabled: bool = Field(default=True, description="是否启用插件")
-    config_version: str = Field(default="1.0.8", description="配置版本")
+    config_version: str = Field(default="1.0.9", description="配置版本")
 
 
 class TreeConfig(PluginConfigBase):
@@ -176,10 +177,12 @@ class HelpConfig(PluginConfigBase):
     __ui_label__ = "帮助设置"
     __ui_icon__ = "help-circle"
     __ui_order__ = 6
-    auto_recall: bool = Field(
-        default=True,
-        description="是否开启 /fgo help 帮助消息发送 10 秒后自动撤回",
-        json_schema_extra={"label": "帮助消息自动撤回"},
+    auto_recall_seconds: int = Field(
+        default=HELP_RECALL_DEFAULT_SECONDS,
+        ge=0,
+        le=HELP_RECALL_MAX_SECONDS,
+        description="帮助消息（/fgo help）发送后自动撤回延迟(秒)；0=不撤回，1-120=对应秒数后撤回，超过120秒无法撤回",
+        json_schema_extra={"label": "帮助自动撤回时间（秒）（0为不撤回）", "min": 0, "max": HELP_RECALL_MAX_SECONDS},
     )
 
 
@@ -481,8 +484,9 @@ class FgoGachaPlugin(MaiBotPlugin):
         return True, "", True
 
     async def _send_help_message(self, stream_id: str, text: str) -> None:
-        """发送 /fgo help 帮助消息，开启配置时安排 10 秒后自动撤回。"""
-        if not self.config.help.auto_recall:
+        """发送 /fgo help 帮助消息，配置大于 0 时安排对应秒数后自动撤回。"""
+        delay = self.config.help.auto_recall_seconds
+        if delay == 0:
             await self.ctx.send.text(text, stream_id)
             return
 
@@ -503,7 +507,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             logger.error("FGO 帮助消息未返回平台消息 ID，无法自动撤回: stream_id=%s", stream_id)
             return
         task = asyncio.create_task(
-            self._recall_help_message_after(message_id, stream_id, HELP_AUTO_RECALL_SECONDS)
+            self._recall_help_message_after(message_id, stream_id, delay)
         )
         self._recall_tasks.add(task)
         task.add_done_callback(self._recall_tasks.discard)

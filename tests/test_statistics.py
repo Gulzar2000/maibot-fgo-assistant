@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from pydantic import ValidationError
 import asyncio
 import re
 import tempfile
@@ -143,7 +144,7 @@ class UnifiedCommandTests(unittest.TestCase):
     def test_help_lists_user_commands_and_marks_simulated_draws(self):
         async def check():
             instance = plugin.FgoGachaPlugin()
-            instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}})
+            instance.set_plugin_config({"plugin": {"config_version": "1.0.9"}})
             send_text = AsyncMock(return_value={"sent": True, "message_id": "help-msg-1"})
             api_call = AsyncMock(return_value={"status": "ok", "retcode": 0})
             instance._ctx = SimpleNamespace(
@@ -174,7 +175,7 @@ class UnifiedCommandTests(unittest.TestCase):
     def test_help_auto_recall_can_be_disabled(self):
         async def check():
             instance = plugin.FgoGachaPlugin()
-            instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}, "help": {"auto_recall": False}})
+            instance.set_plugin_config({"plugin": {"config_version": "1.0.9"}, "help": {"auto_recall_seconds": 0}})
             send_text = AsyncMock(return_value=True)
             api_call = AsyncMock()
             instance._ctx = SimpleNamespace(
@@ -188,6 +189,34 @@ class UnifiedCommandTests(unittest.TestCase):
 
         asyncio.run(check())
 
+    def test_help_auto_recall_custom_seconds_and_bounds(self):
+        async def check():
+            for delay in (1, 45, 120):
+                with self.subTest(delay=delay):
+                    instance = plugin.FgoGachaPlugin()
+                    instance.set_plugin_config(
+                        {"plugin": {"config_version": "1.0.9"}, "help": {"auto_recall_seconds": delay}}
+                    )
+                    send_text = AsyncMock(return_value={"sent": True, "message_id": f"help-msg-{delay}"})
+                    api_call = AsyncMock(return_value={"status": "ok", "retcode": 0})
+                    instance._ctx = SimpleNamespace(
+                        send=SimpleNamespace(text=send_text),
+                        api=SimpleNamespace(call=api_call),
+                    )
+                    with patch.object(plugin.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+                        await instance.cmd_help("group")
+                        await asyncio.gather(*instance._recall_tasks)
+                    sleep.assert_awaited_once_with(delay)
+                    api_call.assert_awaited_once_with(
+                        "adapter.napcat.message.delete_msg", version="1", message_id=f"help-msg-{delay}"
+                    )
+                    self.assertFalse(instance._recall_tasks)
+
+        asyncio.run(check())
+        for invalid in (-1, 121):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                plugin.FgoGachaConfig.model_validate({"help": {"auto_recall_seconds": invalid}})
+
     def test_help_auto_recall_logs_on_send_failure_missing_id_and_delete_failure(self):
         async def check():
             for send_result, delete_response, expected_log in [
@@ -197,7 +226,7 @@ class UnifiedCommandTests(unittest.TestCase):
             ]:
                 with self.subTest(send_result=send_result, delete_response=delete_response):
                     instance = plugin.FgoGachaPlugin()
-                    instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}})
+                    instance.set_plugin_config({"plugin": {"config_version": "1.0.9"}})
                     send_text = AsyncMock(return_value=send_result)
                     api_call = AsyncMock(return_value=delete_response)
                     instance._ctx = SimpleNamespace(
@@ -224,7 +253,7 @@ class UnifiedCommandTests(unittest.TestCase):
     def test_help_auto_recall_task_cancelled_on_unload(self):
         async def check():
             instance = plugin.FgoGachaPlugin()
-            instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}})
+            instance.set_plugin_config({"plugin": {"config_version": "1.0.9"}})
             send_text = AsyncMock(return_value={"sent": True, "message_id": "help-msg-3"})
             api_call = AsyncMock()
             instance._ctx = SimpleNamespace(
