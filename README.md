@@ -213,7 +213,7 @@ alias_rules = []
 
 | 命令 | 说明 |
 |------|------|
-| `/fgo help` 或 `/fgo` | 简述全部指令格式和效果 |
+| `/fgo help` 或 `/fgo` | 简述全部指令格式和效果（默认开启 `[help].auto_recall`，发送 10 秒后通过 NapCat 自动撤回） |
 | `/fgo stat` | 仅查看模拟出率 |
 | `/fgo stat real` | 查询已绑定账号的真实出率，未绑定时提示使用 `/fgo bind` |
 
@@ -256,6 +256,7 @@ alias_rules = []
 | `[gacha].daily_limit` | `100` | 每位 QQ 每日实际抽卡次数上限 |
 | `[gacha].cooldown_seconds` | `15` | 每位 QQ 独立的抽卡冷却时间（秒），0 表示关闭 |
 | `[gacha].auto_update_hours` | `0` | 自动更新卡池间隔（小时），设为 0 禁用 |
+| `[help].auto_recall` | `true` | 是否开启 `/fgo help`（含 `/fgo`、`/fgo 帮助`）帮助消息发送 10 秒后自动撤回（需 NapCat 适配器） |
 
 配置模板见 `config.example.toml`。`daily_limit` 按每位 QQ 的实际抽卡次数计算，十一连消耗 11 次、百连消耗 110 次，同一 QQ 在不同群聊和私聊共享自己的每日额度与冷却。剩余额度不足以完成整次抽卡时不抽取、不扣次数。使用默认上限 100 时每日最多进行九次十一连；要使用百连，上限需至少为 110，也可配置为 10000 等更大数值。
 

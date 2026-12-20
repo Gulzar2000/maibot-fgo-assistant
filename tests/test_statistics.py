@@ -141,16 +141,112 @@ class UnifiedCommandTests(unittest.TestCase):
             self.assertNotIn(name, vars(plugin.FgoGachaPlugin))
 
     def test_help_lists_user_commands_and_marks_simulated_draws(self):
-        fake = SimpleNamespace(ctx=SimpleNamespace(send=SimpleNamespace(text=AsyncMock())))
-        result = asyncio.run(plugin.FgoGachaPlugin.cmd_help(fake, "group"))
-        for text in ("/fgo help", "/fgo 10", "/fgo 100", "/fgo pools", "/fgo switch",
-                     "/fgo stat", "/fgo stat real", "/fgo bind <区服编号>", "/fgo tree", "模拟十一连",
-                     "帮助=help", "卡池=pools", "切换卡池=switch", "模拟出率=stat", "真实出率/抓包=stat real",
-                     "绑定=bind", "解绑=unbind", "种树=tree", "活动=events"):
-            self.assertIn(text, result[1])
-        for text in ("/fgo init", "/fgo download", "本地配置"):
-            self.assertNotIn(text, result[1])
-        fake.ctx.send.text.assert_awaited_once_with(result[1], "group")
+        async def check():
+            instance = plugin.FgoGachaPlugin()
+            instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}})
+            send_text = AsyncMock(return_value={"sent": True, "message_id": "help-msg-1"})
+            api_call = AsyncMock(return_value={"status": "ok", "retcode": 0})
+            instance._ctx = SimpleNamespace(
+                send=SimpleNamespace(text=send_text),
+                api=SimpleNamespace(call=api_call),
+            )
+            with patch.object(plugin.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+                result = await instance.cmd_help("group")
+                await asyncio.gather(*instance._recall_tasks)
+            for text in ("/fgo help", "/fgo 10", "/fgo 100", "/fgo pools", "/fgo switch",
+                         "/fgo stat", "/fgo stat real", "/fgo bind <区服编号>", "/fgo tree", "模拟十一连",
+                         "帮助=help", "卡池=pools", "切换卡池=switch", "模拟出率=stat", "真实出率/抓包=stat real",
+                         "绑定=bind", "解绑=unbind", "种树=tree", "活动=events"):
+                self.assertIn(text, result[1])
+            for text in ("/fgo init", "/fgo download", "本地配置"):
+                self.assertNotIn(text, result[1])
+            send_text.assert_awaited_once_with(
+                result[1], "group", return_details=True, storage_message=False
+            )
+            sleep.assert_awaited_once_with(10)
+            api_call.assert_awaited_once_with(
+                "adapter.napcat.message.delete_msg", version="1", message_id="help-msg-1"
+            )
+            self.assertFalse(instance._recall_tasks)
+
+        asyncio.run(check())
+
+    def test_help_auto_recall_can_be_disabled(self):
+        async def check():
+            instance = plugin.FgoGachaPlugin()
+            instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}, "help": {"auto_recall": False}})
+            send_text = AsyncMock(return_value=True)
+            api_call = AsyncMock()
+            instance._ctx = SimpleNamespace(
+                send=SimpleNamespace(text=send_text),
+                api=SimpleNamespace(call=api_call),
+            )
+            result = await instance.cmd_help("group")
+            send_text.assert_awaited_once_with(result[1], "group")
+            self.assertFalse(instance._recall_tasks)
+            api_call.assert_not_awaited()
+
+        asyncio.run(check())
+
+    def test_help_auto_recall_logs_on_send_failure_missing_id_and_delete_failure(self):
+        async def check():
+            for send_result, delete_response, expected_log in [
+                ({"sent": False, "message_id": None}, None, "发送失败"),
+                ({"sent": True, "message_id": None}, None, "未返回平台消息 ID"),
+                ({"sent": True, "message_id": "help-msg-2"}, {"status": "failed", "retcode": 100}, "撤回失败"),
+            ]:
+                with self.subTest(send_result=send_result, delete_response=delete_response):
+                    instance = plugin.FgoGachaPlugin()
+                    instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}})
+                    send_text = AsyncMock(return_value=send_result)
+                    api_call = AsyncMock(return_value=delete_response)
+                    instance._ctx = SimpleNamespace(
+                        send=SimpleNamespace(text=send_text),
+                        api=SimpleNamespace(call=api_call),
+                    )
+                    with patch.object(plugin.asyncio, "sleep", new_callable=AsyncMock), self.assertLogs(
+                        plugin.logger.name, level="ERROR"
+                    ) as logs:
+                        await instance.cmd_help("group")
+                        if instance._recall_tasks:
+                            await asyncio.gather(*instance._recall_tasks)
+                    self.assertTrue(any(expected_log in line for line in logs.output))
+                    self.assertFalse(instance._recall_tasks)
+                    if delete_response is None:
+                        api_call.assert_not_awaited()
+                    else:
+                        api_call.assert_awaited_once_with(
+                            "adapter.napcat.message.delete_msg", version="1", message_id="help-msg-2"
+                        )
+
+        asyncio.run(check())
+
+    def test_help_auto_recall_task_cancelled_on_unload(self):
+        async def check():
+            instance = plugin.FgoGachaPlugin()
+            instance.set_plugin_config({"plugin": {"config_version": "1.0.8"}})
+            send_text = AsyncMock(return_value={"sent": True, "message_id": "help-msg-3"})
+            api_call = AsyncMock()
+            instance._ctx = SimpleNamespace(
+                send=SimpleNamespace(text=send_text),
+                api=SimpleNamespace(call=api_call),
+            )
+            blocker = asyncio.Event()
+
+            real_sleep = asyncio.sleep
+
+            async def wait_forever(_delay):
+                await blocker.wait()
+
+            with patch.object(plugin.asyncio, "sleep", side_effect=wait_forever):
+                await instance.cmd_help("group")
+                self.assertEqual(len(instance._recall_tasks), 1)
+                await real_sleep(0)
+                await instance.on_unload()
+            self.assertFalse(instance._recall_tasks)
+            api_call.assert_not_awaited()
+
+        asyncio.run(check())
 
     def test_stat_uses_sender_qq_and_is_read_only_even_without_pool_data(self):
         async def check(folder):

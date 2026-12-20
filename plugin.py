@@ -8,8 +8,9 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 from time import monotonic
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, cast
 from maibot_sdk import Command, Field, MaiBotPlugin, PluginConfigBase
+from maibot_sdk.capabilities.send import SendResult
 from pydantic import field_validator
 import asyncio
 import base64
@@ -51,6 +52,7 @@ from .gacha.tree_schedule import (
 )
 
 logger = logging.getLogger(__name__)
+HELP_AUTO_RECALL_SECONDS = 10
 TREE_STARTUP_DELAY_SECONDS = 5 * 60
 
 
@@ -128,7 +130,7 @@ class PluginSectionConfig(PluginConfigBase):
     __ui_icon__ = "package"
     __ui_order__ = 0
     enabled: bool = Field(default=True, description="是否启用插件")
-    config_version: str = Field(default="1.0.7", description="配置版本")
+    config_version: str = Field(default="1.0.8", description="配置版本")
 
 
 class TreeConfig(PluginConfigBase):
@@ -170,6 +172,17 @@ class AnnouncementConfig(PluginConfigBase):
         return list(dict.fromkeys(normalize_qq_user_id(value) for value in values))
 
 
+class HelpConfig(PluginConfigBase):
+    __ui_label__ = "帮助设置"
+    __ui_icon__ = "help-circle"
+    __ui_order__ = 6
+    auto_recall: bool = Field(
+        default=True,
+        description="是否开启 /fgo help 帮助消息发送 10 秒后自动撤回",
+        json_schema_extra={"label": "帮助消息自动撤回"},
+    )
+
+
 class FgoGachaConfig(PluginConfigBase):
     plugin: PluginSectionConfig = Field(default_factory=PluginSectionConfig)
     gacha: GachaConfig = Field(default_factory=GachaConfig)
@@ -177,6 +190,7 @@ class FgoGachaConfig(PluginConfigBase):
     real_statistics: RealStatisticsConfig = Field(default_factory=RealStatisticsConfig)
     tree: TreeConfig = Field(default_factory=TreeConfig)
     announcements: AnnouncementConfig = Field(default_factory=AnnouncementConfig)
+    help: HelpConfig = Field(default_factory=HelpConfig)
 
 
 class FgoGachaPlugin(MaiBotPlugin):
@@ -200,6 +214,7 @@ class FgoGachaPlugin(MaiBotPlugin):
         self._announcements: Optional[AnnouncementService] = None
         self._announcement_task: Optional[asyncio.Task] = None
         self._announcement_deliveries: Dict[str, str] = {}
+        self._recall_tasks: Set[asyncio.Task[None]] = set()
         # Runner 热重载时仍属于同一 MaiBot 进程。
         self._tree_startup_id = os.environ.get("MAIBOT_HOST_PID") or str(os.getppid())
 
@@ -234,7 +249,11 @@ class FgoGachaPlugin(MaiBotPlugin):
         batches = list(self._tree_batches)
         for batch in batches:
             batch.cancel()
-        await asyncio.gather(*jobs, *batches, return_exceptions=True)
+        recall_tasks = list(self._recall_tasks)
+        for task in recall_tasks:
+            task.cancel()
+        await asyncio.gather(*jobs, *batches, *recall_tasks, return_exceptions=True)
+        self._recall_tasks.clear()
         self._account_jobs.clear()
         self._account_cancels.clear()
         if self._download_task:
@@ -461,6 +480,53 @@ class FgoGachaPlugin(MaiBotPlugin):
             return True, "今日运势发送失败，请稍后重试。", True
         return True, "", True
 
+    async def _send_help_message(self, stream_id: str, text: str) -> None:
+        """发送 /fgo help 帮助消息，开启配置时安排 10 秒后自动撤回。"""
+        if not self.config.help.auto_recall:
+            await self.ctx.send.text(text, stream_id)
+            return
+
+        result = cast(
+            SendResult,
+            await self.ctx.send.text(
+                text,
+                stream_id,
+                return_details=True,
+                storage_message=False,
+            ),
+        )
+        if not result["sent"]:
+            logger.error("FGO 帮助消息发送失败: stream_id=%s", stream_id)
+            return
+        message_id = result["message_id"]
+        if not message_id:
+            logger.error("FGO 帮助消息未返回平台消息 ID，无法自动撤回: stream_id=%s", stream_id)
+            return
+        task = asyncio.create_task(
+            self._recall_help_message_after(message_id, stream_id, HELP_AUTO_RECALL_SECONDS)
+        )
+        self._recall_tasks.add(task)
+        task.add_done_callback(self._recall_tasks.discard)
+
+    async def _recall_help_message_after(self, message_id: str, stream_id: str, delay: int) -> None:
+        """等待指定时长后，通过 NapCat 适配器撤回帮助消息。"""
+        try:
+            await asyncio.sleep(delay)
+            response = await self.ctx.api.call(
+                "adapter.napcat.message.delete_msg",
+                version="1",
+                message_id=message_id,
+            )
+            if not isinstance(response, dict) or response.get("status") != "ok" or response.get("retcode") != 0:
+                logger.error(
+                    "FGO 帮助消息撤回失败: stream_id=%s message_id=%s response=%s",
+                    stream_id,
+                    message_id,
+                    response,
+                )
+        except Exception:
+            logger.exception("FGO 帮助消息撤回异常: stream_id=%s message_id=%s", stream_id, message_id)
+
     # === /fgo help — 指令帮助 ===
 
     @Command(
@@ -517,7 +583,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             "绑定=bind，解绑=unbind，种树=tree，活动=events，素材=material"
         )
         if stream_id:
-            await self.ctx.send.text(text, stream_id)
+            await self._send_help_message(stream_id, text)
         return True, text, True
 
     @Command(

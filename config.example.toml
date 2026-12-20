@@ -1,6 +1,6 @@
 [plugin]
 enabled = true
-config_version = "1.0.7"
+config_version = "1.0.8"
 
 [tree]
 # 北京时间，24小时制 HH:MM；当天预约最晚可到该时刻，自动种树末班提前 10 分钟。
@@ -13,6 +13,10 @@ admin_qqs = []
 group_ids = []
 # 北京时间，24 小时制 HH:MM。
 daily_time = "09:30"
+
+[help]
+# 开启后，/fgo help（含 /fgo、/fgo 帮助）发送的帮助消息将在 10 秒后自动撤回。
+auto_recall = true
 
 [gacha]
 display_mode = "image"
