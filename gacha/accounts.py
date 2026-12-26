@@ -33,6 +33,8 @@ from .planning import PlanStore, build_plan_report
 from .plan_image import render_plan_report
 from .quartz import QuartzSnapshot, merge_quartz_snapshot, quartz_points, read_quartz
 from .quartz_chart import render_quartz_chart
+from .pillars import build_pillar_report
+from .pillar_image import render_pillar_report
 
 CAPTURE_CONFIRMATION = "你今天已经抓包过一次了，确定还要再抓包吗？"
 logger = logging.getLogger(__name__)
@@ -96,6 +98,28 @@ class AccountStore:
                     return "攒石查询失败：账号库存或攒石历史数据无效，请联系管理员。"
                 image = render_quartz_chart(points, self.metadata.parent)
                 return CaptureReport(points[-1].message(), image)
+            finally:
+                with self._lock:
+                    self._capture_active.remove(key)
+        finally:
+            user.clear()
+
+    def query_pillars(self, server: str, user: dict, cancelled: Event) -> str:
+        try:
+            key = self._capture_key(server, user)
+            with self._lock:
+                if cancelled.is_set():
+                    raise ExportError("CANCELLED")
+                if key in self._capture_active:
+                    return "此 FGO 账号正在执行其他操作，请稍后再试。"
+                self._capture_active.add(key)
+            try:
+                root = self._toplogin(self.client(server), user, cancelled)
+                if cancelled.is_set():
+                    raise ExportError("CANCELLED")
+                report = build_pillar_report(root)
+                image = render_pillar_report(report, str(self.metadata.parent))
+                return CaptureReport(report.summary(), image)
             finally:
                 with self._lock:
                     self._capture_active.remove(key)

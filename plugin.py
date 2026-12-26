@@ -559,6 +559,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             "/fgo unbind — 解除绑定并删除保存的登录凭据\n"
             "/fgo stat real — 抓取真实账号的AP、五星出率与评级\n"
             "/fgo 攒石 — 抓取召唤资源库存并查看每日攒石曲线\n"
+            "/fgo 柱子 — 查询终章八柱子各空想树的讨伐次数长图\n"
             "/fgo 羁绊计算 或 /fgo 挖矿 — 查询羁绊剩余圣晶石与进度变化\n"
             "/fgo tree [兑换数] — 兑换青铜果实，省略数量则兑换最多可换个数\n"
             "/fgo tree HH:MM — 预约当天种树；/fgo tree cancel 取消登记\n"
@@ -889,6 +890,37 @@ class FgoGachaPlugin(MaiBotPlugin):
             try:
                 report = await asyncio.to_thread(
                     self.accounts.query_quartz, saved["server"], dict(saved["user"]), cancel,
+                )
+            finally:
+                saved["user"].clear()
+            if not cancel.is_set():
+                await self._send_capture_report(report, stream_id)
+
+        if not self._start_account_job(user_id, stream_id, query):
+            return True, "已有账号操作正在进行，请稍后再试。", True
+        return True, "", True
+
+    @Command(
+        name="fgo_pillars",
+        description="查询终章八柱子各空想树的讨伐次数长图",
+        pattern=r"^/fgo\s+柱子\s*$",
+    )
+    async def cmd_pillars(self, stream_id: str = "", user_id: str = "", platform: str = "", **kwargs) -> tuple[bool, str, bool]:
+        if platform != "qq" or not stream_id:
+            return True, "终章柱子查询仅支持 QQ 群聊或私聊。", True
+        try:
+            user_id = normalize_qq_user_id(user_id)
+        except ValueError as error:
+            return True, f"{error}，无法查询终章柱子记录。", True
+
+        async def query(cancel: Event):
+            saved = await asyncio.to_thread(self.accounts.load, user_id)
+            if saved is None:
+                await self.ctx.send.text("尚未绑定 FGO 账号，请使用 /fgo bind 扫码绑定。", stream_id)
+                return
+            try:
+                report = await asyncio.to_thread(
+                    self.accounts.query_pillars, saved["server"], dict(saved["user"]), cancel,
                 )
             finally:
                 saved["user"].clear()
