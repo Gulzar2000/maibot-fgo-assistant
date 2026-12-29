@@ -21,7 +21,7 @@ from .binding_transfer import open_binding
 from .capture_import import game_history_key, merge_points, migrate_game_history
 from .pool_manager import normalize_qq_user_id
 from .image_gen import _find_font
-from .real_statistics import CaptureRate, build_real_statistics, count, table
+from .real_statistics import CaptureRate, GachaMetadataStore, build_real_statistics, count, table
 from .rate_chart import CaptureReport, history_points, render_rate_chart
 from .statistics import validate_draw_statistics
 from .bond import BondStore, build_bond_report
@@ -35,6 +35,7 @@ from .quartz import QuartzSnapshot, merge_quartz_snapshot, quartz_points, read_q
 from .quartz_chart import render_quartz_chart
 from .pillars import build_pillar_report
 from .pillar_image import render_pillar_report
+from .grand import GrandReport, build_grand_report, extract_grand_ids, load_equip_index
 
 CAPTURE_CONFIRMATION = "你今天已经抓包过一次了，确定还要再抓包吗？"
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ class AccountStore:
         self._bond_pending: Dict[str, Tuple[str, str]] = {}
         # 同一游戏账号的登录取数和兑换共用占用状态，即使由不同 QQ 触发。
         self._capture_active: Set[str] = set()
+        self._gacha_metadata = GachaMetadataStore(metadata, directory.parent / "gacha_metadata_cn.json")
         self._bond_store = BondStore(directory.parent / "bond_metadata_cn.json")
         self._plan_store = PlanStore(directory.parent)
 
@@ -125,6 +127,29 @@ class AccountStore:
                     self._capture_active.remove(key)
         finally:
             user.clear()
+
+    def query_grand(self, server: str, user: dict, cancelled: Event) -> GrandReport | str:
+        try:
+            key = self._capture_key(server, user)
+            with self._lock:
+                if cancelled.is_set():
+                    raise ExportError("CANCELLED")
+                if key in self._capture_active:
+                    return "此 FGO 账号正在执行其他操作，请稍后再试。"
+                self._capture_active.add(key)
+            try:
+                root = self._toplogin(self.client(server), user, cancelled)
+            finally:
+                with self._lock:
+                    self._capture_active.remove(key)
+        finally:
+            user.clear()
+        if cancelled.is_set():
+            raise ExportError("CANCELLED")
+        svt_ids, equip_ids = extract_grand_ids(root)
+        servant_index = load_box_index(self.directory.parent / "box_servants_cn.json", svt_ids)
+        equip_index = load_equip_index(self.directory.parent / "grand_equips_cn.json", equip_ids)
+        return build_grand_report(root, servant_index, equip_index)
 
     def query_box(self, server: str, user: dict, cancelled: Event) -> List[BoxCard] | str:
         try:
@@ -465,7 +490,7 @@ class AccountStore:
         captured_day = self._capture_day()
         rate = None
         try:
-            metadata = json.loads(self.metadata.read_bytes())
+            metadata = self._gacha_metadata.load_for_capture(root)
             report, rate = build_real_statistics(root, metadata)
         finally:
             # 取到 toplogin 即记录日期。报告无法计算时保留上一份可用结果。

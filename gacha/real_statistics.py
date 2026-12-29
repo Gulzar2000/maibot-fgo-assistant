@@ -1,15 +1,151 @@
 """与 Capture Kit 相同的国服出率口径，仅处理内存中的 toplogin。"""
+from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from urllib.request import Request, urlopen
+import gzip
+import json
 import logging
+import time
 
+from .credentials import atomic_write, json_bytes
 from .statistics import format_draw_statistics
 
 logger = logging.getLogger(__name__)
+CN_GACHA_URL = "https://api.atlasacademy.io/repo/CN/master/mstGacha.json"
+GACHA_REFRESH_COOLDOWN_SECONDS = 1800
+REGULAR_GACHA_MIN = 5_000_000
+DASH_GACHA_MIN = 59_000_000
+
 
 class CaptureRate(NamedTuple):
     total_draws: int
     ssr_count: int
     estimated: bool
+
+
+def find_unknown_new_gacha_ids(root: dict, metadata: dict) -> List[int]:
+    """找出 userGacha 中高于已知常规段或冲刺福袋段上界的未知新卡池 ID。"""
+    cache = root["cache"]
+    meta_gachas = metadata["gachas"]
+    max_regular = max(
+        (int(row["id"]) for row in meta_gachas if REGULAR_GACHA_MIN <= int(row["id"]) < DASH_GACHA_MIN),
+        default=0,
+    )
+    max_dash = max(
+        (int(row["id"]) for row in meta_gachas if int(row["id"]) >= DASH_GACHA_MIN),
+        default=0,
+    )
+    known_ids = {int(row["id"]) for row in meta_gachas}
+    for row in table(cache, "mstGacha", "id", False):
+        if "type" in row:
+            known_ids.add(count(row, "id"))
+    new_ids = set()
+    for row in table(cache, "userGacha", "gachaId", False):
+        ident = count(row, "gachaId")
+        if ident < 100 or ident in known_ids:
+            continue
+        is_new_regular = max_regular > 0 and REGULAR_GACHA_MIN <= ident < DASH_GACHA_MIN and ident > max_regular
+        is_new_dash = max_dash > 0 and ident >= DASH_GACHA_MIN and ident > max_dash
+        if is_new_regular or is_new_dash:
+            new_ids.add(ident)
+    return sorted(new_ids)
+
+
+def download_cn_gachas(timeout: int = 30) -> List[Dict[str, int]]:
+    """拉取 Atlas Academy 国服 mstGacha 主表并仅提取 id 与 type。"""
+    request = Request(CN_GACHA_URL, headers={"Accept-Encoding": "gzip", "User-Agent": "MaiBot-FGOGacha/1.0"})
+    with urlopen(request, timeout=timeout) as response:
+        raw = response.read()
+        if response.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+    source = json.loads(raw)
+    if not isinstance(source, list):
+        raise ValueError("国服卡池主表格式无效")
+    gachas = [
+        {"id": int(row["id"]), "type": int(row["type"])}
+        for row in source
+        if isinstance(row, dict) and "id" in row and "type" in row
+    ]
+    if len(gachas) < 100:
+        raise ValueError("国服卡池主表数据不完整")
+    return gachas
+
+
+class GachaMetadataStore:
+    """合并内置元数据与数据目录卡池缓存，仅在出现未知新卡池时自动刷新。"""
+
+    def __init__(
+        self,
+        bundled_path: Path,
+        cache_path: Path,
+        cooldown_seconds: int = GACHA_REFRESH_COOLDOWN_SECONDS,
+    ):
+        self.bundled_path = bundled_path
+        self.cache_path = cache_path
+        self.cooldown_seconds = cooldown_seconds
+        self._lock = Lock()
+        self._last_attempt_at: float = 0.0
+
+    def load(self) -> dict:
+        metadata = json.loads(self.bundled_path.read_bytes())
+        if not self.cache_path.exists():
+            return metadata
+        cached = json.loads(self.cache_path.read_bytes())
+        if (
+            cached.get("schemaVersion") != 1
+            or cached.get("region") != "CN"
+            or not isinstance(cached.get("gachas"), list)
+        ):
+            raise ValueError("卡池元数据缓存格式无效")
+        merged = {int(row["id"]): {"id": int(row["id"]), "type": int(row["type"])} for row in metadata["gachas"]}
+        for row in cached["gachas"]:
+            ident = int(row["id"])
+            merged[ident] = {"id": ident, "type": int(row["type"])}
+        result = dict(metadata)
+        result["gachas"] = [merged[ident] for ident in sorted(merged)]
+        return result
+
+    def _last_fetched_at(self) -> float:
+        cached_at = 0.0
+        if self.cache_path.exists():
+            cached = json.loads(self.cache_path.read_bytes())
+            fetched_at = cached.get("fetched_at")
+            if isinstance(fetched_at, (int, float)):
+                cached_at = float(fetched_at)
+        return max(self._last_attempt_at, cached_at)
+
+    def load_for_capture(self, root: dict) -> dict:
+        metadata = self.load()
+        if not find_unknown_new_gacha_ids(root, metadata):
+            return metadata
+        with self._lock:
+            metadata = self.load()
+            new_ids = find_unknown_new_gacha_ids(root, metadata)
+            if not new_ids:
+                return metadata
+            now = time.time()
+            last_fetched = self._last_fetched_at()
+            if last_fetched > 0 and now - last_fetched < self.cooldown_seconds:
+                return metadata
+            self._last_attempt_at = now
+            try:
+                fetched = download_cn_gachas()
+            except (OSError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as error:
+                logger.warning("自动更新国服卡池元数据失败（新卡池=%s）：%s", new_ids, error)
+                return metadata
+            merged = {int(row["id"]): {"id": int(row["id"]), "type": int(row["type"])} for row in metadata["gachas"]}
+            for row in fetched:
+                merged[row["id"]] = row
+            gachas = [merged[ident] for ident in sorted(merged)]
+            atomic_write(
+                self.cache_path,
+                json_bytes({"schemaVersion": 1, "region": "CN", "fetched_at": now, "gachas": gachas}),
+            )
+            logger.info("已自动更新国服卡池元数据：trigger=%s, total_gachas=%d", new_ids, len(gachas))
+            result = dict(metadata)
+            result["gachas"] = gachas
+            return result
 
 
 def table(cache: Dict[str, Any], name: str, key: str, required: bool = True) -> List[dict]:

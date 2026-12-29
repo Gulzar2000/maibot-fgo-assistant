@@ -27,6 +27,7 @@ from .gacha.fortune import daily_fortune
 from .gacha.pool_fetcher import CHINA_TZ, fetch_pool_list
 from .gacha.card_assets import (
     download_result_card, ensure_result_cards, load_framed_servant, load_grand_face, load_thumbnail_index,
+    result_card_path,
 )
 from .gacha.rate_builder import fetch_scheduled_pool_data
 from .gacha.pool_manager import DrawLimitError, PoolManager, normalize_qq_user_id
@@ -45,6 +46,8 @@ from .gacha.material_image import render_material_report
 from .gacha.materials import MaterialQueryError, MaterialService
 from .gacha.bond import BondDataError
 from .gacha.box_image import render_box
+from .gacha.grand import GrandReport
+from .gacha.grand_image import render_grand_report
 from .gacha.planning import PlanDataError
 from .gacha.saplings import SaplingExchangeSuccess
 from .gacha.tree_schedule import (
@@ -560,6 +563,7 @@ class FgoGachaPlugin(MaiBotPlugin):
             "/fgo stat real — 抓取真实账号的AP、五星出率与评级\n"
             "/fgo 攒石 — 抓取召唤资源库存并查看每日攒石曲线\n"
             "/fgo 柱子 — 查询终章八柱子各空想树的讨伐次数长图\n"
+            "/fgo 冠位 — 查询冠位从者、冠位礼装及各职阶最高难度钻研战次数\n"
             "/fgo 羁绊计算 或 /fgo 挖矿 — 查询羁绊剩余圣晶石与进度变化\n"
             "/fgo tree [兑换数] — 兑换青铜果实，省略数量则兑换最多可换个数\n"
             "/fgo tree HH:MM — 预约当天种树；/fgo tree cancel 取消登记\n"
@@ -926,6 +930,112 @@ class FgoGachaPlugin(MaiBotPlugin):
                 saved["user"].clear()
             if not cancel.is_set():
                 await self._send_capture_report(report, stream_id)
+
+        if not self._start_account_job(user_id, stream_id, query):
+            return True, "已有账号操作正在进行，请稍后再试。", True
+        return True, "", True
+
+    @Command(
+        name="fgo_grand",
+        description="查询冠位从者、冠位礼装及各职阶最高难度钻研战次数",
+        pattern=r"^/fgo\s+冠位\s*$",
+    )
+    async def cmd_grand(self, stream_id: str = "", user_id: str = "", platform: str = "", **kwargs) -> tuple[bool, str, bool]:
+        if platform != "qq" or not stream_id:
+            return True, "冠位查询仅支持 QQ 群聊或私聊。", True
+        try:
+            user_id = normalize_qq_user_id(user_id)
+        except ValueError as error:
+            return True, f"{error}，无法查询冠位信息。", True
+
+        async def query(cancel: Event) -> None:
+            saved = await asyncio.to_thread(self.accounts.load, user_id)
+            if saved is None:
+                await self.ctx.send.text("尚未绑定 FGO 账号，请使用 /fgo bind 扫码绑定。", stream_id)
+                return
+            try:
+                report = await asyncio.to_thread(
+                    self.accounts.query_grand, saved["server"], dict(saved["user"]), cancel,
+                )
+            finally:
+                saved["user"].clear()
+            if cancel.is_set():
+                return
+            if isinstance(report, str):
+                await self.ctx.send.text(report, stream_id)
+                return
+
+            svt_requests: Dict[int, str] = {}
+            ce_numbers: Set[int] = set()
+            for slot in report.slots:
+                if slot.servant is None:
+                    continue
+                svt_requests[slot.servant.number] = slot.servant.face_url
+                for equip in slot.servant.equips:
+                    if equip is not None:
+                        ce_numbers.add(equip.number)
+
+            icon_dir = self.icon_dir
+            index = await load_thumbnail_index(icon_dir)
+            if (
+                any(str(num) not in index["svt"] for num in svt_requests)
+                or any(str(num) not in index["ce"] for num in ce_numbers)
+            ):
+                index = await load_thumbnail_index(icon_dir, refresh=True)
+            if cancel.is_set():
+                return
+
+            missing_svt = [str(num) for num in sorted(svt_requests) if str(num) not in index["svt"]]
+            missing_ce = [str(num) for num in sorted(ce_numbers) if str(num) not in index["ce"]]
+            if missing_svt or missing_ce:
+                parts = []
+                if missing_svt:
+                    parts.append("从者 " + "、".join(missing_svt))
+                if missing_ce:
+                    parts.append("礼装 " + "、".join(missing_ce))
+                await self.ctx.send.text("Mooncell 图鉴暂缺缩略图：" + "；".join(parts), stream_id)
+                return
+
+            semaphore = asyncio.Semaphore(6)
+
+            async def fetch_svt(num: int, face_url: str) -> Tuple[int, Optional[Path], Optional[Path]]:
+                async with semaphore:
+                    if cancel.is_set():
+                        return num, None, None
+                    framed = await load_framed_servant(str(num), icon_dir, index)
+                    raw = None
+                    if framed is not None and face_url and not cancel.is_set():
+                        raw = await load_grand_face(str(num), icon_dir, face_url)
+                    return num, framed, raw
+
+            async def fetch_ce(num: int) -> Tuple[int, Optional[Path]]:
+                async with semaphore:
+                    if cancel.is_set():
+                        return num, None
+                    ok = await download_result_card("ce", str(num), icon_dir, index)
+                    return num, (result_card_path(icon_dir, "ce", str(num)) if ok else None)
+
+            svt_results, ce_results = await asyncio.gather(
+                asyncio.gather(*(fetch_svt(num, url) for num, url in svt_requests.items())),
+                asyncio.gather(*(fetch_ce(num) for num in sorted(ce_numbers))),
+            )
+            if cancel.is_set():
+                return
+
+            missing_count = sum(1 for _, framed, raw in svt_results if framed is None or raw is None)
+            missing_count += sum(1 for _, path in ce_results if path is None)
+            if missing_count:
+                await self.ctx.send.text(f"冠位统计图生成失败：有 {missing_count} 张缩略图下载失败，请稍后再试。", stream_id)
+                return
+
+            servant_art = {num: path for num, path, _ in svt_results if path is not None}
+            grand_faces = {num: raw for num, _, raw in svt_results if raw is not None}
+            ce_art = {num: path for num, path in ce_results if path is not None}
+            image = await asyncio.to_thread(
+                render_grand_report, report, self.res_dir, servant_art, grand_faces, ce_art,
+            )
+            if not cancel.is_set():
+                await self._send_capture_report(CaptureReport(report.summary(), image), stream_id)
 
         if not self._start_account_job(user_id, stream_id, query):
             return True, "已有账号操作正在进行，请稍后再试。", True

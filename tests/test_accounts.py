@@ -18,7 +18,7 @@ from gacha.accounts import AccountStore, qr_image
 from gacha.account_protocol.errors import ExportError, MAINTENANCE_MESSAGE, check_maintenance
 from gacha.account_protocol.protocol import GameClient
 from gacha.credentials import protect
-from gacha.real_statistics import format_real_statistics
+from gacha.real_statistics import GachaMetadataStore, format_real_statistics
 
 
 METADATA = {"schemaVersion": 1, "region": "CN", "gachas": [
@@ -96,6 +96,90 @@ class RealStatisticsTests(unittest.TestCase):
         root["cache"]["replaced"]["userGacha"][0]["num"] = -1
         with self.assertRaises(ValueError):
             format_real_statistics(root, METADATA)
+
+    def _metadata_fixture(self, directory: Path) -> tuple[Path, Path]:
+        bundled = directory / "bundled.json"
+        cache = directory / "cache.json"
+        metadata = {
+            "schemaVersion": 1,
+            "region": "CN",
+            "gachas": [
+                {"id": 100, "type": 1},
+                {"id": 5004000, "type": 1},
+                {"id": 59000004, "type": 7},
+            ],
+            "servants": [{"id": 1, "ssr": True}, {"id": 2, "ssr": False}],
+        }
+        bundled.write_text(json.dumps(metadata), encoding="utf-8")
+        return bundled, cache
+
+    def test_unknown_new_gacha_triggers_auto_refresh_and_deducts_lucky_bag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundled, cache = self._metadata_fixture(Path(directory))
+            store = GachaMetadataStore(bundled, cache)
+            root = deepcopy(TOP)
+            root["cache"]["replaced"]["userGacha"] = [
+                {"gachaId": 5004000, "num": 990},
+                {"gachaId": 5004526, "num": 11},
+            ]
+            root["cache"]["replaced"]["userSvtCollection"] = [{"svtId": 1, "status": 2, "totalGetNum": 16}]
+            fetched = [{"id": 5004000, "type": 1}, {"id": 5004526, "type": 7}]
+            with patch("gacha.real_statistics.download_cn_gachas", return_value=fetched) as download:
+                metadata = store.load_for_capture(root)
+                text = format_real_statistics(root, metadata)
+                self.assertIn("1.50%（15 ★5/1000 抽）", text)
+                self.assertNotIn("暂估", text)
+                self.assertTrue(cache.exists())
+                # 再次调用应直接命中缓存，不再重复拉取。
+                metadata_again = store.load_for_capture(root)
+                self.assertEqual(format_real_statistics(root, metadata_again), text)
+                download.assert_called_once()
+
+    def test_unknown_old_gacha_does_not_trigger_auto_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundled, cache = self._metadata_fixture(Path(directory))
+            store = GachaMetadataStore(bundled, cache)
+            root = deepcopy(TOP)
+            root["cache"]["replaced"]["userGacha"] = [
+                {"gachaId": 5001234, "num": 10},
+                {"gachaId": 5004000, "num": 990},
+            ]
+            with patch("gacha.real_statistics.download_cn_gachas") as download:
+                metadata = store.load_for_capture(root)
+                download.assert_not_called()
+            self.assertIn("（暂估）", format_real_statistics(root, metadata))
+
+    def test_auto_refresh_respects_cooldown_and_handles_download_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundled, cache = self._metadata_fixture(Path(directory))
+            store = GachaMetadataStore(bundled, cache, cooldown_seconds=1800)
+            root = deepcopy(TOP)
+            root["cache"]["replaced"]["userGacha"] = [
+                {"gachaId": 5004000, "num": 990},
+                {"gachaId": 5004526, "num": 11},
+            ]
+            # 1. 下载失败时记录 warning，回退本地元数据并标记暂估，且冷却期内不重试。
+            with (
+                patch("gacha.real_statistics.download_cn_gachas", side_effect=OSError("timeout")) as download,
+                self.assertLogs("gacha.real_statistics", level="WARNING") as captured,
+            ):
+                with patch("gacha.real_statistics.time.time", return_value=1000.0):
+                    first = store.load_for_capture(root)
+                with patch("gacha.real_statistics.time.time", return_value=1500.0):
+                    second = store.load_for_capture(root)
+                self.assertEqual(download.call_count, 1)
+                self.assertIn("5004526", captured.output[0])
+                self.assertIn("（暂估）", format_real_statistics(root, first))
+                self.assertIn("（暂估）", format_real_statistics(root, second))
+            # 2. 冷却期过后重试成功，但上游仍未收录该新卡池时，新冷却期内不重复请求。
+            with patch("gacha.real_statistics.download_cn_gachas", return_value=[{"id": 5004000, "type": 1}]) as download:
+                with patch("gacha.real_statistics.time.time", return_value=3000.0):
+                    third = store.load_for_capture(root)
+                with patch("gacha.real_statistics.time.time", return_value=3500.0):
+                    fourth = store.load_for_capture(root)
+                self.assertEqual(download.call_count, 1)
+                self.assertIn("（暂估）", format_real_statistics(root, third))
+                self.assertIn("（暂估）", format_real_statistics(root, fourth))
 
 
 class CredentialTests(unittest.TestCase):
